@@ -1,0 +1,159 @@
+plan:
+  id: 20261215-fastapi-health-check
+  title: Add FastAPI database health check
+  goal: Expose an asynchronous public GET /health endpoint that checks the lifespan-managed PostgreSQL pool and returns explicit healthy or unhealthy responses with security-safe logging.
+  created: 2026-12-15
+  status: done
+  verification:
+    - "uv sync completed successfully."
+    - "Complete pytest suite: 16 passed, 1 skipped."
+    - "Ruff lint passed."
+    - "mypy app tests passed with no issues in 16 source files."
+    - "Ruff format --check is blocked by existing formatting differences in app/database/__init__.py and tests/test_database_pool.py."
+    - "Live PostgreSQL remains opt-in; skipped with the exact missing LIVE_POSTGRES_TEST=1 prerequisite."
+  context:
+    language: python
+    frameworks: [fastapi, psycopg, pytest]
+    standards: [python, fastapi]
+    build_command: "D:\\llm-projects\\email-service-api\\.venv\\Scripts\\python.exe -m uv sync"
+    test_command: "D:\\llm-projects\\email-service-api\\.venv\\Scripts\\python.exe -m pytest"
+    conventions:
+      - "Application package source is under app/"
+      - "HTTP routers belong under app/api/v1/endpoints/"
+      - "Tests belong under tests/ and use pytest plus pytest-asyncio"
+      - "PostgreSQL pool lifecycle and app.state.db_pool are owned by app/main.py lifespan"
+      - "Ruff line length is 88; mypy strict mode applies"
+      - "Use Python standard logging; no logging convention currently exists in application source"
+  assumptions:
+    - "The public unauthenticated health route is GET /health."
+    - "A successful database check returns HTTP 200 with exactly {status: healthy}."
+    - "A database check failure returns HTTP 503 with exactly {status: unhealthy}."
+    - "The endpoint reuses app.state.db_pool and check_db_connection(pool); database pool setup and lifespan ownership remain unchanged."
+    - "Logger output is server-side operational telemetry only and contains no request headers, URL, client identity, credentials, DSNs, exception text, or traceback."
+  risks:
+    - "TestClient lifespan startup may require live PostgreSQL configuration; use isolated app-router tests or mock lifespan startup."
+    - "A database health call can fail via missing pool state, pool timeout, or connection exceptions; the route must return HTTP 503 while preserving generic payload behavior."
+    - "Broad or exception-rich logging can disclose database hostnames, credentials, SQL, stack traces, or request context; log fixed event fields and omit exception/request details."
+    - "Logging every request with client or user data is unnecessary; keep success and failure records request-context-free."
+  tasks:
+    - id: T1
+      title: Add asynchronous health endpoint
+      description: "Create app/api/v1/endpoints/health.py with an APIRouter and async GET /health route. Resolve the lifespan-managed pool from request.app.state.db_pool, call check_db_connection(pool), return HTTP 200 {status: healthy} on success, and HTTP 503 {status: unhealthy} on failure. Add standard-module logging with fixed structured extra fields for successful and failed database checks; do not log request context or exception/connection details."
+      depends_on: []
+      status: done
+      files:
+        - path: app/api/v1/endpoints/health.py
+          action: create
+          purpose: Implement the database-backed health route, generic HTTP responses, and security-safe operational logging.
+          symbols: [router, health_check]
+      acceptance_criteria:
+        - "GET /health is asynchronous, public and unauthenticated, and calls check_db_connection(request.app.state.db_pool)."
+        - "Success logs a fixed database-health success event and returns HTTP 200 with exactly {status: healthy}; failure logs a fixed database-health failure event and returns HTTP 503 with exactly {status: unhealthy}."
+        - "Success and failure logger calls contain no request headers, URL, client identity, credentials, DSNs, exception text, or traceback."
+        - "No database pool setup or pool implementation behavior is changed."
+      security_notes:
+        - "A09: log a fixed event plus non-sensitive fields such as component=database and health_status=healthy or unhealthy; omit exc_info, exception messages, and traceback."
+        - "A01/A05: keep the route public and unauthenticated without adding data-bearing parameters, trust configuration, CORS changes, or request-derived log fields."
+      test_scenarios:
+        - name: healthy database returns 200
+          type: unit
+          expected: "check_db_connection succeeds; HTTP 200 and {status: healthy} are returned."
+        - name: database failure returns 503
+          type: security
+          expected: "check_db_connection raises; HTTP 503 and {status: unhealthy} are returned without exception or credential leakage."
+        - name: successful database check is logged safely
+          type: integration
+          expected: "A success log records a fixed database-health event and healthy status with no request or exception context."
+        - name: failed database check is logged safely
+          type: security
+          expected: "A failure log records a fixed database-health event and unhealthy status with no exception text or request context."
+    - id: T2
+      title: Register the health router
+      description: Import and include the health APIRouter in app/main.py using the existing FastAPI app, without creating additional routes or changing lifespan or pool ownership.
+      depends_on: [T1]
+      status: done
+      files:
+        - path: app/main.py
+          action: edit
+          purpose: Register app/api/v1/endpoints/health.py with the application.
+          symbols: [app]
+      acceptance_criteria:
+        - "The FastAPI app includes the health router and no duplicate or unrequested route is introduced."
+        - "The lifespan continues to create, open, check, store, and close app.state.db_pool unchanged."
+        - "GET /health remains registered as a public route with no authentication dependency."
+      test_scenarios:
+        - name: health route is registered
+          type: integration
+          expected: "/health is present in the FastAPI route table and routes to the health handler."
+    - id: T3
+      title: Add focused health endpoint tests
+      description: Create tests/test_health.py for the tester phase with pytest and an isolated ASGI/TestClient setup. Mock app.state.db_pool and check_db_connection only; verify success, failure, route registration, and security-safe fixed success/failure log fields without invoking live PostgreSQL. Do not add or modify database pool setup tests.
+      depends_on: [T1, T2]
+      status: done
+      files:
+        - path: tests/test_health.py
+          action: create
+          purpose: Cover exact healthy and unhealthy responses, route registration, and security-safe logging.
+          symbols: [test_health_database_success, test_health_database_failure, test_health_route_registered]
+      acceptance_criteria:
+        - "Healthy test asserts HTTP 200 and exactly {status: healthy}."
+        - "Database-failure test asserts HTTP 503 and exactly {status: unhealthy}, without response exception text."
+        - "Logger tests assert fixed success/failure event fields and no request context or exception data."
+        - "Tests run through tests/conftest.py repository-root import setup and do not require LIVE_POSTGRES_TEST=1."
+      test_scenarios:
+        - name: healthy database response
+          type: integration
+          expected: "A mocked successful pool check produces HTTP 200 and {status: healthy}."
+        - name: database failure response
+          type: integration
+          expected: "A mocked database exception produces HTTP 503 and {status: unhealthy}."
+        - name: attribute error missing pool returns 503
+          type: boundary
+          expected: "An AttributeError from missing pool state produces HTTP 503 and the exact generic unhealthy payload."
+        - name: psycopg and pool exceptions return 503
+          type: security
+          expected: "psycopg.OperationalError, PoolTimeout, and PoolClosed produce HTTP 503 with no credentials or DSN text."
+        - name: unexpected runtime error propagates
+          type: regression
+          expected: "RuntimeError is not caught or converted and remains visible to normal FastAPI error handling."
+        - name: success and failure logging
+          type: security
+          expected: "Fixed non-sensitive structured fields are present; request data and exception details are absent."
+        - name: route registration
+          type: integration
+          expected: "The application route table contains GET /health."
+        - name: missing pool state returns 503
+          type: boundary
+          expected: "A lifespan pool that is absent produces 503 with the exact unhealthy payload and no exception leak."
+        - name: success logging is fixed and safe
+          type: security
+          expected: "The success record contains component=database and health_status=healthy without exc_info or request context."
+        - name: failure logging is fixed and safe
+          type: security
+          expected: "The failure record contains component=database and health_status=unhealthy without exception text, credentials, DSNs, exc_info, or traceback."
+    - id: T4
+      title: Restrict health-check exceptions
+      description: Replace the broad exception handler with only AttributeError, psycopg_pool.PoolTimeout, psycopg_pool.PoolClosed, and psycopg.Error. Update focused tests to use representative psycopg and pool exceptions and verify unexpected RuntimeError propagation.
+      depends_on: [T1, T3]
+      status: done
+      files:
+        - path: app/api/v1/endpoints/health.py
+          action: edit
+          purpose: Return 503 only for expected missing-pool and psycopg/pool failures.
+          symbols: [health_check]
+        - path: tests/test_health.py
+          action: edit
+          purpose: Verify representative psycopg/pool failures, missing pool state, safe logging, and unexpected error propagation.
+          symbols: [test_health_database_failure_returns_503, test_health_unexpected_exception_is_not_converted]
+      acceptance_criteria:
+        - "The handler catches exactly AttributeError, PoolTimeout, PoolClosed, and psycopg.Error."
+        - "Focused tests use real/representative psycopg and pool exceptions instead of RuntimeError for expected failures."
+        - "Unexpected RuntimeError is not converted to 503."
+        - "The generic unhealthy payload and fixed safe logging remain unchanged."
+        - "Database pool setup and lifespan behavior remain unchanged."
+      security_notes:
+        - "A09: preserve fixed logging fields and omit exception text and traceback."
+        - "A05: do not catch and mask unexpected programming errors."
+  out_of_scope:
+    - "Database pool creation, opening, closing, retries, or startup behavior."
+    - "Authentication, readiness semantics, Kubernetes probes, metrics, or routes beyond /health."

@@ -1,0 +1,198 @@
+plan:
+  id: 20261215-postgresql-async-pool
+  title: Add PostgreSQL async connection pool lifecycle
+  goal: Add a configured psycopg async PostgreSQL connection pool that opens with a successful SELECT 1 check during FastAPI startup and closes cleanly during shutdown.
+  created: 2026-12-15
+  status: tested
+  context:
+    language: python
+    frameworks: [fastapi, psycopg, psycopg-pool]
+    standards: [python, fastapi]
+    build_command: "uv sync"
+    test_command: "uv run pytest"
+    conventions: ["source code in app/", "database lifecycle in app/database/", "central settings in app/core/config.py", "tests in tests/", "dependencies in pyproject.toml and regenerated requirements.txt", "runtime secrets from ignored .env and template from .env.example"]
+  assumptions:
+    - "db_pool_size is the baseline pool size and db_max_overflow is the additional capacity; psycopg_pool max_size will therefore be db_pool_size + db_max_overflow."
+    - "No live PostgreSQL instance or credentials can be verified in this workspace; live startup validation must remain opt-in and environment-dependent."
+    - "db_pool_recycle maps to psycopg_pool max_lifetime in seconds."
+  risks:
+    - "Startup will fail intentionally when PostgreSQL is unreachable, preserving fail-fast application semantics."
+    - "Test skipping for a missing live database could hide connectivity regressions unless CI supplies explicit DB settings."
+  tasks:
+    - id: T0
+      title: Declare psycopg pool dependency
+      description: Add psycopg_pool to pyproject.toml dependencies with a bounded compatible version range and retain psycopg[binary] for async connection support.
+      depends_on: []
+      status: done
+      files:
+        - path: pyproject.toml
+          action: edit
+          purpose: Declare AsyncConnectionPool support as an installable dependency.
+          symbols: [dependencies]
+      acceptance_criteria:
+        - "pyproject.toml declares psycopg_pool and no duplicate or conflicting pool package is added."
+        - "The dependency is reflected before implementation tasks use AsyncConnectionPool."
+      test_scenarios:
+        - name: dependency resolves in project environment
+          type: integration
+          expected: "uv sync installs psycopg_pool and imports AsyncConnectionPool successfully."
+    - id: T1
+      title: Regenerate requirements export
+      description: Refresh requirements.txt after adding psycopg_pool, preserving the project's existing lock/export convention and Python 3.13 compatibility.
+      depends_on: [T0]
+      status: done
+      files:
+        - path: requirements.txt
+          action: edit
+          purpose: Keep the pip-style dependency export synchronized with pyproject.toml.
+          symbols: []
+      acceptance_criteria:
+        - "requirements.txt contains psycopg_pool and does not contain stale-only pool dependencies."
+        - "The file remains consistent with uv.lock and the declared Python constraints."
+      test_scenarios:
+        - name: requirements export is self-consistent
+          type: integration
+          expected: "A clean environment can install from requirements.txt and import the pool package."
+    - id: T2
+      title: Implement database pool module
+      description: Create app/database/pool.py to build conninfo with psycopg.conninfo.make_conninfo(), construct AsyncConnectionPool with min_size=db_pool_size, max_size=db_pool_size + db_max_overflow, timeout=db_pool_timeout, and max_lifetime=db_pool_recycle, then expose open and close lifecycle helpers plus a SELECT 1 health check.
+      depends_on: [T0]
+      status: done
+      files:
+        - path: app/database/pool.py
+          action: create
+          purpose: Centralize PostgreSQL conninfo construction and async pool lifecycle.
+          symbols: [build_db_conninfo, create_db_pool, check_db_connection]
+        - path: app/database/__init__.py
+          action: edit
+          purpose: Export the database pool API used by the application lifecycle.
+          symbols: [create_db_pool]
+      acceptance_criteria:
+        - "make_conninfo() is used for user, password, host, port, and database values, with no hand-built credential string."
+        - "AsyncConnectionPool is configured with min_size, max_size, timeout, and max_lifetime derived only from Settings .env-backed fields."
+        - "check_db_connection() acquires a connection asynchronously and executes SELECT 1."
+      security_notes:
+        - "A02/A09: pass SecretStr only through get_secret_value() at the psycopg boundary and never log conninfo, passwords, or DSN values."
+        - "A03: keep health SQL parameter-free and never interpolate database values into SQL."
+      test_scenarios:
+        - name: conninfo is built from settings
+          type: unit
+          expected: "The generated conninfo contains the configured host, port, database, and credentials without manual formatting."
+        - name: pool health check acquires and executes
+          type: integration
+          expected: "With configured live PostgreSQL, a pooled connection executes SELECT 1 successfully."
+    - id: T3
+      title: Wire FastAPI startup lifespan
+      description: Implement an asynccontextmanager lifespan in app/main.py that creates the pool, awaits open(wait=True), runs check_db_connection(), stores the pool on app.state, yields, and closes the pool in a finally block; optionally honor db_retry_* for startup attempts if bounded retry behavior is selected.
+      depends_on: [T2]
+      status: done
+      files:
+        - path: app/main.py
+          action: edit
+          purpose: Connect PostgreSQL at startup and close the pool during shutdown.
+          symbols: [lifespan, app]
+      acceptance_criteria:
+        - "The application does not become ready until open(wait=True) succeeds and SELECT 1 succeeds."
+        - "The pool is assigned to app.state.db_pool and close() is awaited on every shutdown path."
+        - "FastAPI exports a module-level app instance using the lifespan context."
+      security_notes:
+        - "A09: fail fast with non-secret operational errors and do not expose credentials or stack traces to clients."
+      test_scenarios:
+        - name: startup opens pool and health checks database
+          type: integration
+          expected: "Lifespan startup completes only after open(wait=True) and SELECT 1."
+        - name: shutdown closes pool
+          type: integration
+          expected: "Leaving lifespan invokes pool.close() and no pool resource remains open."
+    - id: T4
+      title: Validate environment configuration
+      description: Review app/core/config.py and .env.example so every database credential and pool/retry value is explicitly named, typed, constrained, and optional defaults remain safe; add or adjust comments/placeholders without committing live secrets. Keep DB values exclusively in .env-backed Settings.
+      depends_on: [T0]
+      status: done
+      files:
+        - path: app/core/config.py
+          action: edit
+          purpose: Ensure database and pool settings validate before pool construction.
+          symbols: [Settings]
+        - path: .env.example
+          action: edit
+          purpose: Document non-secret environment variable names and neutral placeholders.
+          symbols: []
+      acceptance_criteria:
+        - "Required DB_USER, DB_PASSWORD, DB_HOST, DB_PORT, and DB_NAME settings validate without embedding real values."
+        - "Pool and retry settings remain constrained and max_size cannot be configured lower than min_size at pool construction."
+        - ".env remains ignored and no real secret is added to .env.example or source."
+      security_notes:
+        - "A02/A05: use DB_PASSWORD=SecretStr-backed settings, keep .env ignored, and never log configuration repr values."
+      test_scenarios:
+        - name: missing required database settings fail validation
+          type: unit
+          expected: "Settings construction raises a validation error naming the missing environment field."
+        - name: pool overflow produces a valid max_size
+          type: unit
+          expected: "max_size is db_pool_size + db_max_overflow and is greater than or equal to min_size."
+    - id: T5
+      title: Add database lifecycle tests
+      description: Create async unit/integration tests in tests/ for conninfo mapping, startup acquisition plus SELECT 1, and pool shutdown; live-DB tests must skip with a clear reason when DB settings or PostgreSQL are unavailable.
+      depends_on: [T2, T3]
+      status: tested
+      reason: "Verified with 6 passing tests and 1 opt-in live PostgreSQL skip; startup failure cleanup and parameter-free health query are covered."
+      files:
+        - path: tests/test_database_pool.py
+          action: create
+          purpose: Verify pool construction, startup health, and shutdown behavior.
+          symbols: [test_conninfo, test_startup_health_check, test_lifespan_closes_pool]
+      acceptance_criteria:
+        - "Tests cover conninfo field mapping and pool max_size/timeout/max_lifetime mapping."
+        - "A live startup test enters lifespan, acquires a connection, executes SELECT 1, and verifies shutdown closes the pool."
+        - "Unavailable credentials or PostgreSQL produce a clearly reported test skip rather than invented live configuration."
+      test_scenarios:
+        - name: startup health check runs SELECT 1
+          type: integration
+          expected: "The live or configured test database returns a successful SELECT 1."
+        - name: lifespan cleanup closes pool
+          type: integration
+          expected: "Pool closed state is true after lifespan context exit."
+        - name: live database unavailable
+          type: integration
+          expected: "The test suite skips and identifies missing PostgreSQL configuration."
+        - name: pool configuration mapping
+          type: unit
+          expected: "min_size, max_size, timeout, and max_lifetime match Settings."
+        - name: health check executes parameter-free query
+          type: unit
+          expected: "The pooled cursor receives exactly SELECT 1."
+        - name: startup failure closes pool
+          type: unit
+          expected: "Lifespan cleanup closes the pool even when health checking fails."
+        - name: live database opt-in is explicit
+          type: integration
+          expected: "The live test skips unless LIVE_POSTGRES_TEST=1 and all required DB variables are available."
+    - id: T6
+      title: Run verification and document live prerequisite
+      description: Run uv sync and uv run pytest, then verify lint/type checks if configured by the project. Record that a live PostgreSQL startup test requires operator-provided DB_HOST, DB_PORT, DB_NAME, DB_USER, and DB_PASSWORD and was not claimable in this workspace.
+      depends_on: [T1, T4, T5]
+      status: tested
+      reason: "uv sync passed; pytest passed 6 tests with 1 live-DB skip; Ruff passed; mypy passed 14 source files."
+      files:
+        - path: README.md
+          action: edit
+          purpose: Document PostgreSQL environment variables and startup behavior if implementation documentation is absent.
+          symbols: []
+      acceptance_criteria:
+        - "Dependency sync and test command complete without import or configuration errors."
+        - "Any live PostgreSQL validation result is reported as passed or blocked explicitly, never represented as inferred."
+        - "README instructions contain variable names only, with no credentials."
+      test_scenarios:
+        - name: full test suite
+          type: integration
+          expected: "All non-live tests pass; live DB tests pass or skip with a documented prerequisite."
+        - name: live skip is clearly reported
+          type: integration
+          expected: "Live PostgreSQL test skips when LIVE_POSTGRES_TEST is not 1 and no live credentials are invented."
+        - name: lint and type verification
+          type: integration
+          expected: "Ruff reports no violations and mypy reports no type errors."
+out_of_scope:
+  - "API routes, migrations, ORM models, repositories, and services."
+  - "Provisioning PostgreSQL or supplying credentials."
