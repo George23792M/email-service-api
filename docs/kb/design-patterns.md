@@ -7,7 +7,7 @@
 - `app/core/config.py:settings`
 
 ## Intended layered structure
-The package layout suggests API, service, repository, database, schema, and AI separation. The database layer is implemented; the API, service, repository, and schema feature layers remain largely scaffold-only.
+The package layout provides API, service, repository, database, schema, and AI separation. The database pool and health endpoint are implemented; template service, repository, schemas, and AI workflow remain absent.
 
 - `app/api/v1/endpoints/`
 - `app/services/`
@@ -15,5 +15,5 @@ The package layout suggests API, service, repository, database, schema, and AI s
 - `app/database/`
 - `app/schemas/`
 
-Sources: app/core/config.py, app/
-Verified: 2026-12-15
+Sources: app/core/config.py, app/main.py, app/database/pool.py, app/api/v1/endpoints/health.py, app/
+Verified: 2026-12-17

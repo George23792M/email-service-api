@@ -4,6 +4,21 @@
 - [KB] Keep secrets and `.env` values out of KB entries; record variable names only.
 - [KB] Empty source files and missing tests are distinct gaps, not evidence of implementation.
 
+## 2026-12-17 - Template-generation refresh
+- Trigger: Stale-KB refresh for repository HEAD a644e0353b432f0232cf7f5653f994054578a8e7 and requested template-generation context.
+- What worked:
+  - Absolute HEAD, status, changed-file list, source inventory, health implementation, tests, dependencies, and configuration established the current state.
+  - The test suite passed 16 tests with 1 live PostgreSQL test skipped.
+  - Design Intelligence analyzed the gathered context and returned 0 candidate findings.
+- What went wrong / was missing:
+  - Earlier KB entries had not been reconciled with the implemented health endpoint and now-stale gaps.
+  - No template route, LangGraph workflow, table migration, repository, or retry implementation exists.
+- Lesson (actionable rule for next time):
+  - Refresh implementation claims for every changed-file category, not only database entries.
+  - Record no-MCP-findings explicitly and keep requested-but-not-implemented features as gaps or candidate context, never verified behavior.
+- KB files changed: Updated index, overview, architecture, app component, database, design-patterns, infrastructure, engineering-problems, and learnings.
+- Confidence: high
+
 ## 2026-12-15 - Health-check planning freshness gate
 - Trigger: Phase 0 planning-context refresh for the FastAPI health-check plan.
 - What worked:

@@ -33,3 +33,41 @@ To run the opt-in live startup test, set `LIVE_POSTGRES_TEST=1` and provide
 `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` through the
 ignored `.env` file or process environment. The test opens the application
 lifespan, executes `SELECT 1`, and verifies pool shutdown.
+
+## Template generation
+
+`POST /api/v1/templates/generate` accepts only `template_name` and
+`placeholders`. `SUBSCRIPTION_EMAIL` accepts a subset of
+`customer_name`, `subscription_date`, and `product_name`.
+`UNSUBSCRIPTION_EMAIL` accepts a subset of `customer_name`,
+`unsubscribe_date`, and `support_email`. Repeated, unsupported, or dictionary
+placeholder values are rejected. The 202 response contains only `job_id`,
+`template_name`, and `status`.
+
+Execution uses FastAPI `BackgroundTasks` and is process-local and nondurable.
+Restarts lose pending tasks. There is no polling, completion retrieval, or
+durable job tracking. `job_id` is correlation-only and does not provide
+duplicate prevention across separate requests. The existing table contract has
+no idempotency column.
+
+The approved `email_templates` contract includes `id UUID`,
+`template_name varchar(100)`, `version int`, `subject text`, `body_html text`,
+`placeholders text[]`, `status varchar(20)`, and `cre_ts timestamptz`, plus
+`uq(template_name, version)` and a partial active-name uniqueness index.
+Migration and DDL ownership are excluded. Actual live table metadata must be
+verified before live integration. Version assignment is DDL/application-owned;
+the application never calculates or selects a next version.
+
+`AI_RETRY_ATTEMPTS`, `DB_COMMIT_RETRY_ATTEMPTS`, `DB_RETRY_ATTEMPTS`, and
+`MAX_REFINEMENT_COUNT` are typed settings. Attempt fields and refinement count
+are bounded from 1 to 3 with a safe default of 3. Only confirmed commit failures
+are retried after a successful service-owned rollback, using the same already
+generated payload and never rerunning AI generation. Unknown commit outcomes,
+insert conflicts, activation failures, and rollback failures are not retried or
+resubmitted.
+
+`OPENAI_API_KEY` is required as a Pydantic `SecretStr`; `OPENAI_MODEL` is required
+from the environment with no source default. Neither is logged or returned.
+`LOG_LEVEL` configures project logging. Template and transaction logs use fixed
+messages and allowlisted trace fields. Clients receive generic stable error codes
+rather than raw provider, SQL, credential, or database details.

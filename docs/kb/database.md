@@ -34,8 +34,12 @@ The names correspond to `.env.example` variables. Values are not recorded in the
 
 ## Gaps
 - No migrations or models exist.
-- No live PostgreSQL connection is configured or verified.
+- No `email_templates` table DDL or migration exists.
+- No active-version partial unique index exists.
+- No service/repository transaction and rollback implementation exists.
+- Tenacity settings are declared, but no database retry decorator or database rollback implementation is present.
+- No live PostgreSQL connection is configured or verified by default.
 - `psycopg-pool` is declared; previous KB claim that it was missing was stale.
 
-Sources: app/core/config.py, app/main.py, app/database/pool.py, .env.example, pyproject.toml, uv.lock
-Verified: 2026-12-15
+Sources: app/core/config.py, app/main.py, app/database/pool.py, app/api/v1/endpoints/health.py, .env.example, pyproject.toml, uv.lock
+Verified: 2026-12-17

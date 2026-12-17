@@ -1,0 +1,434 @@
+plan:
+  id: 20261217-ai-template-generation
+  title: Add asynchronous AI email template generation
+  goal: Implement an approval-gated FastAPI 202 endpoint that validates template generation requests, runs a bounded LangGraph workflow with controlled transitions and deterministic post-generation validation, with separate provider and database write handling, and transactionally persists immutable template versions in the operator-provisioned PostgreSQL schema.
+  created: 2026-12-17
+  status: done
+  approval_gate: "Implement only after plan approval and runtime metadata verification of the approved email_templates DDL contract; live database verification remains optional for implementation but is required before live integration."
+  context:
+    language: python
+    frameworks: [fastapi, psycopg, langgraph, langchain-openai, tenacity, pydantic]
+    standards: [python, fastapi]
+    build_command: "uv sync"
+    test_command: "uv run pytest"
+    conventions: ["source code in app/", "tests in tests/", "Pydantic Settings in app/core/config.py", "OPENAI_API_KEY is required as SecretStr from .env and OPENAI_MODEL is required as an environment-backed string; provider credentials and model come only from Settings", "retry limits come only from typed Settings fields AI_RETRY_ATTEMPTS, DB_COMMIT_RETRY_ATTEMPTS, and existing DB_RETRY_ATTEMPTS; no runtime attempt count or provider model is hardcoded", "FastAPI lifespan owns app.state.db_pool", "routers are included in app/main.py", "service owns transactions, repository owns parameterized SQL", "prompts and version-controlled resources remain separate from application code", "modules use logging.getLogger(__name__) and configure project logging from Settings.log_level", "feature logs use only the allowlisted structured fields job_id, template_name, status_category, stage, refinement_count, attempt_number, conflict_category, and commit_outcome", "health logging remains INFO for success and ERROR for expected failure"]
+    known_database_contract:
+      - "Approved planning contract: email_templates.id is UUID default gen_random_uuid(); template_name is varchar(100); version is int default 1; subject and body_html are text; placeholders is text[]; status is varchar(20) default ACTIVE; cre_ts is timestamptz default UTC timestamp."
+      - "Approved planning contract: unique constraint uq(template_name, version) and partial unique index on (template_name) where status='ACTIVE'."
+      - "The approved planning contract has no job_id or idempotency column; job_id is correlation-only."
+      - "Actual live table metadata/equality verification remains required before live integration, but is not required to approve or revise this planning artifact."
+  summary: "The revised plan uses strict per-template list-placeholder allowlists, a three-field 202 response, a bounded LangGraph workflow with controlled transitions and deterministic post-generation validation, transactionally activated immutable template versions, and process-local FastAPI BackgroundTasks. The supplied DDL is approved for planning; version assignment remains a DDL/application decision and the application does not calculate, select, or serialize next-version numbers. OPENAI_API_KEY is a SecretStr Pydantic setting loaded from .env, and OPENAI_MODEL is an environment-backed Pydantic setting without a source default; the AI workflow obtains both only through Settings, never hardcoded credentials or model defaults. .env.example contains only safe placeholders and model examples, never real secrets. AI provider and database commit retry limits are typed Pydantic Settings values validated from 1 to 3, defaulting to three, with MAX_REFINEMENT_COUNT separately bounded; runtime code reads those limits and contains no hardcoded attempt count. Database writes are one attempt except a confirmed commit failure, which may retry the same already-generated email only after successful rollback within DB_COMMIT_RETRY_ATTEMPTS; unknown commit outcomes and insert/activation conflicts are never retried or resubmitted. Caching remains deferred and migrations/DDL are excluded."
+  revisions:
+    - "Updated the database contract to the exact supplied email_templates DDL and approved it for planning; runtime metadata equality remains a separate live-integration blocker."
+    - "Defined the only database retry loop as confirmed commit failure: successful rollback, then retry the same generated email within the validated DB_COMMIT_RETRY_ATTEMPTS setting (default 3); unknown commit outcomes and insert/activation failures remain one attempt."
+    - "Distinguished CommitConfirmedFailure, UnknownCommitOutcome, and permanent conflict/activation exceptions so retry classification cannot regress into generic database retry."
+    - "Added project-level LOG_LEVEL configuration, __name__ logger convention, lifecycle structured tracing, allowlisted fields, and fixed health INFO/ERROR conventions."
+    - "Added a custom exception hierarchy and FastAPI handlers covering request, unsupported input, AI, refinement, database conflict, rollback, commit uncertainty, and unexpected failures."
+    - "Replaced placeholder dictionaries with list[str], constrained template_name to SUBSCRIPTION_EMAIL or UNSUBSCRIPTION_EMAIL, and matched strict per-template allowlists: subscription customer_name/subscription_date/product_name and unsubscription customer_name/unsubscribe_date/support_email."
+    - "Removed subject, body_html, message, migration DDL, SQLAlchemy, and Alembic from the API and implementation scope."
+    - "Added separate AI-resource, prompt, and application-code tasks, including version-controlled brand, email requirements, and product information."
+    - "Reworked the workflow to evaluate Generator output with Critic, invoke Refiner only on FAIL, re-run Critic, then proceed to deterministic validation on PASS until the configured refinement limit."
+    - "Defined provider retries from AI_RETRY_ATTEMPTS and the confirmed-commit-failure-only database retry loop from DB_COMMIT_RETRY_ATTEMPTS, with both validated from 1 to 3 and no hardcoded runtime attempt count; explicitly blocked unknown-outcome resubmission because the supplied contract has no idempotency column."
+    - "Documented DB_RETRY_ATTEMPTS as the existing database retry setting and DB_COMMIT_RETRY_ATTEMPTS as the commit-confirmed-failure-only setting in typed Pydantic Settings and .env.example."
+    - "Added initial activation and immutable replacement insertion in INACTIVE state, preserved a DDL/application version decision without next-version logic, and added a same-transaction deactivation/activation swap with full rollback on activation failure."
+    - "Removed all application/service version-sequencing logic and row/table sequencing requirements; no migration or max-plus-one assignment mechanism is invented."
+    - "Removed template caching and all cache refresh behavior."
+    - "Corrected provider configuration to require OPENAI_API_KEY as SecretStr and OPENAI_MODEL as an environment-backed Pydantic setting; removed source defaults from the AI credential/model boundary and prohibited credential/provider fields in logs and exception text."
+  assumptions:
+    - "FastAPI BackgroundTasks are the approved process-local execution mechanism; no external queue or durable job store exists."
+    - "The repository must run only against an already-existing email_templates table; migration/DDL implementation is outside this project."
+    - "The supplied DDL contract is approved for planning: id UUID default gen_random_uuid(), varchar/text/text[]/timestamptz/status defaults, uq(template_name, version), and partial active-name uniqueness are the planning assumptions."
+    - "Actual live database metadata/equality is still to be verified against credentials and metadata before live integration; implementation may proceed without live verification while this remains a blocker only for live integration."
+    - "The approved contract has no job_id/idempotency column; job_id is correlation-only and no persisted job mechanism exists."
+    - "Version assignment remains a DDL/application decision; this plan does not select a mechanism and requires no migration or max-plus-one logic."
+    - "Operator-provided .env credentials and model configuration are available for runtime use; OPENAI_API_KEY is supplied as a SecretStr and OPENAI_MODEL is supplied only through environment-backed Settings."
+  risks:
+    - "Unknown commit outcomes and insert/activation failures must never be retried or resubmitted; confirmed commit failure retries require successful service-owned rollback first."
+    - "A confirmed commit-failure retry is bounded by validated DB_COMMIT_RETRY_ATTEMPTS (1-3, default 3) and may never rerun the AI generation workflow."
+    - "AI_RETRY_ATTEMPTS, DB_COMMIT_RETRY_ATTEMPTS, and existing DB_RETRY_ATTEMPTS must be Pydantic Settings values constrained to 1-3; runtime code must not contain an attempt-count literal or policy cap."
+    - "An out-of-range retry/refinement environment value must fail startup validation rather than being silently capped or accepted; .env.example defaults preserve the policy maximum of three."
+    - "Duplicate prevention across separate API requests is not guaranteed without an approved idempotency mechanism."
+    - "If actual database metadata differs from the approved planning DDL contract, repository SQL and live integration assertions remain blocked."
+    - "Live OpenAI and PostgreSQL behavior cannot be verified without operator credentials and an existing table."
+    - "Process-local BackgroundTasks can lose jobs on restart and provide no distributed retry durability."
+    - "LangGraph and LangChain APIs may require compatibility checks against the locked dependency versions before implementation."
+    - "Missing OPENAI_API_KEY or OPENAI_MODEL, or accidental provider credential exposure in logs/exceptions, can block startup or leak secrets; startup Settings validation and leak-safe fixed logging/exception mappings are mandatory."
+  blockers:
+    - "Runtime metadata/equality verification for live email_templates is still required before live integration if credentials or database metadata are unavailable."
+    - "A live PostgreSQL instance and credentials are required to verify actual constraints/index metadata and opt-in live behavior."
+    - "An approved idempotency mechanism is required before cross-request duplicate prevention or uncertain-outcome resubmission can be implemented."
+    - "A live OpenAI credential and an operator-provided OPENAI_MODEL are required for opt-in provider verification; live provider credentials are not part of planning artifacts."
+  tasks:
+    - id: T0
+      title: Generate deployment requirements
+      description: Export the pyproject dependency set to requirements.txt before implementation, preserving the existing uv/Python 3.13 toolchain and no SQLAlchemy or Alembic dependency.
+      depends_on: []
+      status: done
+      files:
+        - path: requirements.txt
+          action: edit
+          purpose: Verify that the existing uv-generated deployment dependency manifest matches pyproject.toml.
+      acceptance_criteria:
+        - "requirements.txt contains the runtime dependency set from pyproject.toml."
+        - "Neither SQLAlchemy nor Alembic is present."
+      test_scenarios:
+        - name: deployment dependency manifest is complete
+          type: unit
+          expected: "A clean environment can install or inspect requirements.txt with the declared runtime dependencies."
+    - id: T1
+      title: Add version-controlled AI resources
+      description: Add separate brand guidelines, subscription and unsubscription email requirements, and product information under app/ai/resources; keep loaders, prompts, and workflow code separate, and ensure resource files contain no credentials, secrets, environment values, or provider data.
+      depends_on: [T0]
+      status: done
+      files:
+        - path: app/ai/resources/loader.py
+          action: create
+          purpose: Load version-controlled resources separately from prompts and workflow code.
+          symbols: [load_ai_resource]
+        - path: app/ai/resources/brand_guidelines.md
+          action: create
+          purpose: Define version-controlled tone, voice, and brand constraints.
+        - path: app/ai/resources/subscription_email_requirements.md
+          action: create
+          purpose: Define subscription email content and placeholder requirements.
+        - path: app/ai/resources/unsubscription_email_requirements.md
+          action: create
+          purpose: Define unsubscription email content and placeholder requirements.
+        - path: app/ai/resources/product_information.md
+          action: create
+          purpose: Supply version-controlled product facts for grounded generation.
+      acceptance_criteria:
+        - "Brand, subscription, unsubscription, and product resources are separate version-controlled files."
+        - "Prompts contain no copied resource bodies and application code loads resources through a dedicated loader."
+        - "No resource or loader contains an API key, provider credential, SecretStr value, or secret-like placeholder."
+      test_scenarios:
+        - name: resources load independently
+          type: unit
+          expected: "The loader returns each approved resource without mixing prompt or runtime code."
+    - id: T2
+      title: Add strict API schemas
+      description: Create Pydantic request and response models that accept only template_name and placeholders, enforce list[str], validate valid subsets of SUBSCRIPTION_EMAIL={customer_name, subscription_date, product_name} or UNSUBSCRIPTION_EMAIL={customer_name, unsubscribe_date, support_email}, reject duplicate or unsupported names, and return exactly job_id, template_name, and status. Pydantic remains responsible for schema and structural 422 validation; unsupported business template/placeholder inputs are translated through stable custom exception handlers. Generated HTML and metadata must later match the same requested subset.
+      depends_on: [T0]
+      status: done
+      files:
+        - path: app/schemas/template_generation.py
+          action: create
+          purpose: Define the exact request and HTTP 202 response contracts.
+          symbols: [TemplateGenerateRequest, TemplateGenerateResponse]
+      acceptance_criteria:
+        - "Request accepts only template_name and placeholders and rejects subject, body_html, and unknown fields."
+        - "SUBSCRIPTION_EMAIL allows only customer_name, subscription_date, and product_name; UNSUBSCRIPTION_EMAIL allows only customer_name, unsubscribe_date, and support_email; requests may contain valid subsets but reject duplicates, invalid names, and unsupported names."
+        - "Generated HTML placeholders and generated metadata exactly match the requested subset with no extra or missing placeholders."
+        - "Placeholder count and item length are bounded before AI or SQL use."
+        - "Response exposes exactly job_id, template_name, and status."
+      security_notes:
+        - "A03/A04: reject extra fields and placeholder names outside a strict allowlist; bound placeholder count and length before AI or SQL use."
+        - "A09: the request-validation handler must return a generic 422 code/detail and never echo field values, raw parser text, or submitted content."
+      test_scenarios:
+        - name: valid list placeholders are accepted
+          type: unit
+          expected: "Supported templates validate bounded valid subsets, including each template's exact allowlist."
+        - name: unsupported payload fields or dictionaries are rejected
+          type: unit
+          expected: "subject, body_html, dictionary placeholders, repeated names, unknown names, unsupported names, and over-limit values fail validation."
+    - id: T3
+      title: Add logging, exception, and bounded retry configuration
+      description: Configure project logging once from existing LOG_LEVEL using the logging.getLogger(__name__) convention and one allowlist of structured fields. Extend Pydantic Settings with required OPENAI_API_KEY as SecretStr and OPENAI_MODEL as an environment-backed string loaded from .env, with no source default or hardcoded model in application code. Extend Settings with typed AI_RETRY_ATTEMPTS, DB_COMMIT_RETRY_ATTEMPTS, existing DB_RETRY_ATTEMPTS, and MAX_REFINEMENT_COUNT values. Every attempt setting uses model validation to accept only 1-3; the .env.example safe defaults are three. MAX_REFINEMENT_COUNT is separately bounded to 1-3. Runtime code reads Settings fields and must contain no hardcoded attempt count, provider credential, or provider/commit cap. Create app/core/exceptions.py with a custom hierarchy that distinguishes CommitConfirmedFailureError, UnknownCommitOutcomeError, and PermanentConflictOrActivationError, while retaining stable handlers for Pydantic 422, unsupported input, AI failures, validation/refinement exhaustion, rollback failure, and unexpected internal failure.
+      depends_on: [T0]
+      status: done
+      files:
+        - path: app/core/config.py
+          action: edit
+          purpose: Load OPENAI_API_KEY as SecretStr and OPENAI_MODEL without a source default, plus typed AI, database commit, existing database, and refinement limits; remain the source of LOG_LEVEL.
+          symbols: [Settings, validate_attempt_bounds]
+        - path: .env.example
+          action: edit
+          purpose: Document safe placeholders for OPENAI_API_KEY and OPENAI_MODEL plus AI_RETRY_ATTEMPTS, DB_COMMIT_RETRY_ATTEMPTS, existing DB_RETRY_ATTEMPTS, and bounded MAX_REFINEMENT_COUNT with safe defaults.
+        - path: app/core/logging.py
+          action: create
+          purpose: Configure project-level logging once from Settings.log_level and document the structured-field allowlist.
+          symbols: [configure_logging, ALLOWED_LOG_FIELDS]
+        - path: app/core/exceptions.py
+          action: create
+          purpose: Define the complete custom exception hierarchy and stable FastAPI exception mappings.
+          symbols: [EmailTemplateError, RequestValidationError, UnsupportedTemplateError, UnsupportedPlaceholderError, AIProviderTransientError, AIProviderPermanentError, TemplateValidationError, RefinementExhaustedError, CommitConfirmedFailureError, DatabaseConflictError, PermanentConflictOrActivationError, TransactionRollbackError, UnknownCommitOutcomeError, InternalFailureError, register_exception_handlers]
+      acceptance_criteria:
+        - "AI_RETRY_ATTEMPTS, DB_COMMIT_RETRY_ATTEMPTS, DB_RETRY_ATTEMPTS, and MAX_REFINEMENT_COUNT are typed Pydantic Settings fields loaded from .env; attempt fields accept only 1-3 and MAX_REFINEMENT_COUNT is bounded separately."
+        - "OPENAI_API_KEY is a required SecretStr Pydantic setting loaded from .env and OPENAI_MODEL is a required environment-backed Pydantic setting with no source default; application code and AI workflow obtain both only through Settings."
+        - "The AI retry boundary reads AI_RETRY_ATTEMPTS and stops permanent or validation failures immediately; the commit boundary reads DB_COMMIT_RETRY_ATTEMPTS and is used only for T6 confirmed commit failures."
+        - ".env.example documents OPENAI_API_KEY=replace_with_your_api_key and OPENAI_MODEL with a non-secret example or safe placeholder, plus AI_RETRY_ATTEMPTS=3, DB_COMMIT_RETRY_ATTEMPTS=3, existing DB_RETRY_ATTEMPTS=3, and MAX_REFINEMENT_COUNT=3."
+        - "CommitConfirmedFailureError, UnknownCommitOutcomeError, and PermanentConflictOrActivationError are distinct and UnknownCommitOutcomeError and permanent conflict/activation failures never enter a retry path."
+        - "Project logging is configured from existing LOG_LEVEL and all modules use logging.getLogger(__name__), while structured fields are restricted to job_id, template_name, status_category, stage, refinement_count, attempt_number, conflict_category, and commit_outcome."
+        - "Custom handlers map Pydantic 422 validation to INVALID_REQUEST; unsupported template/placeholders to UNSUPPORTED_TEMPLATE/UNSUPPORTED_PLACEHOLDER; transient/permanent AI exhaustion to AI_PROVIDER_UNAVAILABLE/AI_PROVIDER_ERROR; validation/refinement exhaustion to TEMPLATE_VALIDATION_FAILED/TEMPLATE_REFINEMENT_EXHAUSTED; uniqueness/index conflict to TEMPLATE_CONFLICT; confirmed commit failure that exhausts DB_COMMIT_RETRY_ATTEMPTS to TEMPLATE_COMMIT_FAILED; rollback to TEMPLATE_TRANSACTION_ROLLBACK_FAILED; unknown commit to TEMPLATE_COMMIT_OUTCOME_UNKNOWN; and unexpected failure to INTERNAL_ERROR."
+        - "No exception class or handler exposes API keys, connection strings, prompt bodies, generated HTML, raw SQL, or raw provider/database exception text."
+      security_notes:
+        - "A09: exceptions must not expose API keys, connection strings, prompt bodies, or SQL text."
+        - "A09: log raw server details only as sanitized fixed-category structured fields; never include raw provider/database text or sensitive content."
+        - "A02/A07: keep OPENAI_API_KEY only in SecretStr Settings and .env; never copy it into prompts, source, logs, exception messages, tests, docs, or plan text."
+      test_scenarios:
+        - name: transient provider error respects configured attempt limit
+          type: unit
+          expected: "The AI provider boundary invokes at most AI_RETRY_ATTEMPTS and the default is three."
+        - name: attempt settings reject values outside 1-3
+          type: security
+          expected: "Pydantic Settings rejects AI_RETRY_ATTEMPTS, DB_COMMIT_RETRY_ATTEMPTS, DB_RETRY_ATTEMPTS, and values outside 1-3 before runtime use."
+        - name: permanent and validation errors do not retry
+          type: security
+          expected: "Permanent provider failures and validation failures stop on the first call."
+        - name: client-safe exception mapping is stable
+          type: security
+          expected: "Every custom business exception returns a fixed code and generic detail with no internals."
+    - id: T4
+      title: Implement structured LangGraph workflow
+      description: "Implement a bounded LangGraph workflow with controlled transitions and deterministic post-generation validation, using typed Generator and Critic nodes plus conditional Refiner flow: Critic PASS proceeds to deterministic validation; Critic FAIL invokes Refiner, then another Critic evaluation; repeat until PASS or MAX_REFINEMENT_COUNT loaded from Settings, and fail generation if the limit is exhausted without PASS. Obtain OPENAI_API_KEY and OPENAI_MODEL exclusively through Settings for provider construction and model selection; never source credentials or model names elsewhere. Emit lifecycle logs for workflow stages, AI attempt outcomes, and refinement transitions using only the allowlisted fields."
+      depends_on: [T1, T2, T3]
+      status: done
+      files:
+        - path: app/ai/state.py
+          action: create
+          purpose: Define typed workflow state and refinement count.
+          symbols: [TemplateGenerationState]
+        - path: app/ai/agents.py
+          action: create
+          purpose: Implement structured generator and critic model calls plus refiner behavior.
+          symbols: [generate_template, critique_template, refine_template]
+        - path: app/ai/nodes/deterministic_validator.py
+          action: create
+          purpose: Programmatically validate template names, placeholders, HTML, and generated content.
+          symbols: [validate_template]
+        - path: app/ai/workflow.py
+          action: create
+          purpose: Compile and execute the required LangGraph node sequence.
+          symbols: [build_template_workflow, run_template_workflow]
+        - path: app/ai/prompts/template_generation.py
+          action: create
+          purpose: Keep generator, critic, and refiner prompt templates separate from resources and application logic.
+          symbols: [GENERATOR_PROMPT, CRITIC_PROMPT, REFINER_PROMPT]
+      acceptance_criteria:
+        - "Generator returns structured subject, body_html, and placeholders; Critic returns structured PASS/FAIL feedback."
+        - "Provider construction obtains OPENAI_API_KEY and OPENAI_MODEL only from Settings; no credential or model default is hardcoded in workflow, agent, prompt, resource, or test code."
+        - "Generator output is Critic-evaluated; PASS proceeds directly to deterministic validation, FAIL invokes Refiner then Critic again, and limit exhaustion without PASS fails generation."
+        - "Generated HTML placeholders and generated placeholder metadata exactly match the requested valid subset: subscriptions use only customer_name/subscription_date/product_name and unsubscriptions use only customer_name/unsubscribe_date/support_email."
+        - "Duplicates, invalid names, unsupported names, missing or extra placeholders, and unsafe HTML fail before persistence."
+        - "Workflow logs report stage, refinement_count, attempt_number where applicable, and outcome with no prompt, generated HTML, provider response, credential, or raw exception content."
+      security_notes:
+        - "A02/A10: keep API credentials in SecretStr Settings, select OPENAI_MODEL only through Settings, use bounded provider calls, and avoid logging credentials, prompts, or provider response content."
+        - "A09: AI attempt success/failure, stage, and refinement events use fixed messages and sanitized allowlisted fields only."
+      test_scenarios:
+        - name: workflow sequence and max refinements
+          type: unit
+          expected: "Nodes execute in order and refinement stops at the configured maximum."
+        - name: unsupported placeholders and invalid HTML are rejected
+          type: security
+          expected: "Deterministic validation raises TemplateValidationError and persistence is never called."
+    - id: T5
+      title: Implement transactional template repository
+      description: "Add Psycopg 3 runtime repository SQL against the approved exact planning contract: email_templates(id UUID default gen_random_uuid(), template_name varchar(100), version int default 1, subject text, body_html text, placeholders text[], status varchar(20) default ACTIVE, cre_ts timestamptz default UTC timestamp), uq(template_name, version), and partial unique index on template_name where status='ACTIVE'. Repository methods execute parameterized SQL only; service owns commit and rollback. No insert or activation SQL may calculate, select, or serialize a next version. Initial activation is separate from replacement activation; replacements insert INACTIVE, then deactivation and activation occur atomically without overwriting content. Handle uq(template_name, version) and active partial-index conflicts safely and never reinterpret a conflict as successful persistence. Finalize SQL only after actual database metadata is verified, while the exact DDL remains approved for planning."
+      depends_on: [T0]
+      status: done
+      files:
+        - path: app/repositories/template_repository.py
+          action: create
+          purpose: Execute parameterized template insert and activation statements without committing or rolling back.
+          symbols: [TemplateRepository, insert_template_version, activate_initial_version, activate_replacement_version]
+      acceptance_criteria:
+        - "Repository uses only bound Psycopg 3 SQL parameters and contains no commit or rollback calls."
+        - "SQL assumptions match id UUID default gen_random_uuid(), template_name varchar(100), version int default 1, text subject/body_html, text[] placeholders, status varchar(20) default ACTIVE, timestamptz cre_ts default UTC, uq(template_name, version), and partial unique template_name index for status='ACTIVE'."
+        - "No application or repository code calculates, selects, or sequences a next version; runtime SQL is finalized only from verified actual database metadata and leaves assignment to the DDL/application decision."
+        - "Initial activation is separate; replacements insert INACTIVE, then deactivation and activation occur in one transaction, with no update to existing body_html or other generated content."
+        - "uq(template_name, version) and active partial-index conflicts do not overwrite content and are handled without version sequencing, a write retry, or false success."
+        - "Conflict and repository failure logs use fixed messages and allowlisted template_name/conflict_category/status_category fields only."
+      security_notes:
+        - "A03/A09: parameterize all values and log no SQL text, credentials, or generated email content."
+      test_scenarios:
+        - name: parameterized repository statements execute
+          type: unit
+          expected: "Mocked cursor receives parameter lists instead of interpolated SQL values."
+        - name: repository never commits or rolls back
+          type: unit
+          expected: "Commit and rollback calls occur only in the service-owned transaction boundary."
+        - name: concurrent activation conflicts are handled safely
+          type: integration
+          expected: "Concurrent writes handle existing uniqueness and active-index conflicts without application-calculated versions or overwritten content."
+    - id: T6
+      title: Add service transaction and retry orchestration
+      description: Implement AI-provider retries and service-owned database transaction boundaries from Settings. AI regeneration retries read AI_RETRY_ATTEMPTS (1-3, default 3). Database insert/activation operations outside a confirmed commit failure remain one attempt. For a confirmed commit failure only, after service-owned rollback succeeds, retry the same already-generated email within DB_COMMIT_RETRY_ATTEMPTS (1-3, default 3), never rerunning the AI workflow. Unknown commit outcomes and permanent insert/uniqueness/active-index/activation failures stop immediately; neither is retried nor resubmitted. If confirmed rollback fails, stop and raise TransactionRollbackError. Existing DB_RETRY_ATTEMPTS remains available for separately approved existing database retry behavior but must not be reused to retry insert/activation or unknown commit outcomes. Do not calculate or select a next version or add version-sequencing coordination; rely on the DDL/application version decision. Duplicate prevention across separate API requests is not guaranteed without an approved idempotency mechanism.
+      depends_on: [T3, T4, T5]
+      status: done
+      files:
+        - path: app/services/template_generation.py
+          action: create
+          purpose: Coordinate workflow, pool connection acquisition, immutable persistence, and transaction boundaries.
+          symbols: [TemplateGenerationService, execute_template_job]
+      acceptance_criteria:
+        - "AI provider failures retry only transient AI exceptions within AI_RETRY_ATTEMPTS, a validated 1-3 Setting with safe default 3."
+        - "Insert/activation persistence outside confirmed commit failure is attempted once; unknown commit outcomes and permanent conflicts/activation failures cause no retry or same-job resubmission."
+        - "Only a confirmed commit failure enters the retry loop; after successful rollback the service resubmits the same already-generated payload for DB_COMMIT_RETRY_ATTEMPTS database attempts, never rerunning AI generation."
+        - "If a confirmed commit failure occurs on any attempt and rollback succeeds, the next attempt begins a fresh service-owned transaction; if rollback fails, no database retry occurs."
+        - "The service and repository do not determine or calculate a next version or coordinate version sequencing; uq(template_name, version) and active partial-index conflicts fail safely and no content is overwritten."
+        - "Initial activation is separate. Replacement insert INACTIVE, then previous active deactivation and replacement activation complete in one transaction; activation failure rolls back the whole transaction."
+        - "Job and transaction lifecycle logs cover started/completed/failed, begin/insert/activation/commit/rollback, and include job_id, template_name, status_category, stage, conflict_category or commit_outcome where appropriate."
+        - "Unknown commit outcomes map to UnknownCommitOutcomeError; rollback failure maps to TransactionRollbackError; neither client response exposes raw database details."
+      security_notes:
+        - "A09: log only allowlisted fields and fixed lifecycle messages; never prompt content, generated HTML, secrets, credentials, SQL text, or raw provider/database exception text."
+      test_scenarios:
+        - name: permanent DB failure does not regenerate email
+          type: unit
+          expected: "Workflow runs once and persistence executes once for insert, conflict, activation, or rollback failure not classified as confirmed commit failure."
+        - name: confirmed commit failure retries up to the configured commit limit
+          type: unit
+          expected: "A confirmed commit failure succeeds in rollback before each retry and stops at DB_COMMIT_RETRY_ATTEMPTS without rerunning generation."
+        - name: failed transaction rolls back atomically
+          type: security
+          expected: "Insert or activation failure rolls back all changes and no duplicate-risk retry is attempted."
+        - name: unknown commit outcome is not retried or resubmitted
+          type: integration
+          expected: "An uncertain commit result produces no automatic database retry and no automatic same-job resubmission."
+    - id: T7
+      title: Add asynchronous generation endpoint
+      description: Register POST /api/v1/templates/generate, validate the request, pass job_id, validated data, and app.state.db_pool to execute_template_job via FastAPI BackgroundTasks, and return 202 immediately. Configure project logging in app startup from existing LOG_LEVEL and preserve module-level logging.getLogger(__name__) convention. Log endpoint accepted/rejected and background job lifecycle events with fixed messages and allowlisted fields. Treat job_id as correlation-only and never resubmit it automatically after uncertain outcomes. Do not implement durable job tracking or polling or claim duplicate prevention across separate API requests without an approved idempotency mechanism.
+      depends_on: [T2, T6]
+      status: done
+      files:
+        - path: app/api/v1/endpoints/templates.py
+          action: create
+          purpose: Implement the thin asynchronous HTTP endpoint and lifecycle logging.
+          symbols: [router, generate_template]
+        - path: app/main.py
+          action: edit
+          purpose: Configure project logging, register custom exception handlers, and include the template generation router.
+          symbols: [lifespan, app]
+      acceptance_criteria:
+        - "POST /api/v1/templates/generate returns HTTP 202 with exactly job_id, template_name, and status."
+        - "The background task receives job_id, validated request data, and pool, and acquires no request-scoped connection."
+        - "The response is not delayed by workflow or database execution."
+        - "No status polling, completion retrieval, durable job-state mechanism, or duplicate-prevention claim is added."
+        - "Accepted/rejected endpoint logs use status_category and template_name/job_id where appropriate; background job logs use job_id/template_name/status_category."
+        - "Project startup configures logging once from LOG_LEVEL and the existing fixed health convention remains INFO success / ERROR expected failure."
+      security_notes:
+        - "A03/A04: use Pydantic validation and expose no internal exceptions, generated content, or pool details."
+        - "A09: endpoint and background logs use fixed messages and allowlisted fields; no payload content, generated HTML, secrets, SQL, or raw exceptions are logged."
+      test_scenarios:
+        - name: valid request returns 202 shape
+          type: unit
+          expected: "Valid payload receives 202 and only the three approved response fields."
+        - name: background task context is passed
+          type: integration
+          expected: "The task receives job_id, validated data, and pool and starts with no request connection."
+        - name: endpoint lifecycle logs are allowlisted
+          type: security
+          expected: "Accepted/rejected and job lifecycle records contain only fixed messages plus approved structured fields."
+    - id: T8
+      title: Document runtime and approval boundaries
+      description: Update README and relevant configuration comments to document the exact approved email_templates DDL contract, list placeholders and exact per-template valid subsets, no migration/DDL ownership, process-local background behavior, AI_RETRY_ATTEMPTS and DB_COMMIT_RETRY_ATTEMPTS provider/commit retry settings, existing DB_RETRY_ATTEMPTS, validated 1-3 attempt bounds, safe default 3, MAX_REFINEMENT_COUNT, confirmed-commit-failure-only database retries with successful rollback-before-retry, no AI regeneration on persistence failure, unknown-outcome and permanent-failure no-retry rules, SQL-DDL/application version assignment with no migration or max-plus-one logic, no idempotency column, separate-request duplicate risk, and job_id correlation-only semantics. Update .env.example as the configuration source documentation with OPENAI_API_KEY=replace_with_your_api_key, OPENAI_MODEL with a safe non-secret example or placeholder, and comments that both are loaded by Pydantic Settings and never logged or exposed. State that OPENAI_API_KEY is SecretStr and OPENAI_MODEL is environment-backed with no source default; provider credentials and model must come only through Settings and never be committed. Document runtime metadata verification as a live-integration blocker and approval gate, plus LOG_LEVEL logging, fixed health log levels, allowlisted fields, and stable client-safe errors.
+      depends_on: [T7]
+      status: done
+      files:
+        - path: README.md
+          action: edit
+          purpose: Document API, runtime behavior, table provisioning boundary, and operational limitations.
+        - path: .env.example
+          action: edit
+          purpose: Show the safe OPENAI key placeholder, environment-backed model placeholder/example, and three-default comments for AI and database retry settings.
+      acceptance_criteria:
+        - "README documents that FastAPI BackgroundTasks are process-local and nondurable and that restarts lose tasks."
+        - "README documents that migration/DDL ownership is excluded and a durable tracking/worker implementation is a future replacement."
+        - "README reproduces the approved planning contract summary and states that actual live metadata equality must be verified before live integration."
+        - "README documents DB_COMMIT_RETRY_ATTEMPTS (1-3, safe default 3) for confirmed commit failures only, successful rollback before every retry, no AI regeneration, and no retry/resubmission for unknown commit outcomes or insert/activation failures."
+        - "README and .env.example document AI_RETRY_ATTEMPTS and existing DB_RETRY_ATTEMPTS, state that all attempt settings are 1-3, and state that MAX_REFINEMENT_COUNT is separately bounded."
+        - "README identifies job_id as correlation-only, states there is no polling or completion retrieval, and distinguishes correlation from duplicate prevention."
+        - "README documents the exact subscription/unsubscription allowlists and that valid subsets, not dictionaries or extra names, are required."
+        - "README documents LOG_LEVEL/module logger configuration, fixed health convention, allowlisted trace fields, and that clients receive generic stable codes rather than raw internals."
+        - ".env.example contains OPENAI_API_KEY=replace_with_your_api_key and OPENAI_MODEL with only a safe non-secret example or placeholder; README states both are read only through Pydantic Settings and neither real credentials nor provider data may be logged or included in exceptions."
+        - "Documentation contains no real API key or provider credential and no key/provider credential in structured examples."
+      test_scenarios:
+        - name: operational limitations are documented
+          type: unit
+          expected: "Documentation names non-durable BackgroundTasks and external DDL ownership."
+    - id: T9
+      title: Add template generation tests
+      description: "Tester handoff: add unit and opt-in integration tests for per-template placeholder subsets, duplicate and unsupported-name rejection, Critic PASS/FAIL and refinement-limit flow, deterministic placeholder validation, Pydantic Settings SecretStr/environment-backed provider fields and 1-3 bounds and .env defaults, provider retries from AI_RETRY_ATTEMPTS, confirmed commit-failure retries from DB_COMMIT_RETRY_ATTEMPTS with successful rollback-before-retry, no AI regeneration, unknown commit no retry/resubmission, insert/activation one-attempt failures, SQL-DDL/application version assignment without migration/max-plus-one logic, uniqueness/index conflicts, rollback, activation concurrency, separate-request duplicate risk, background endpoint behavior, logging allowlists, secret/credential/exception leak prevention, and custom exception mappings."
+      depends_on: [T2, T4, T5, T6, T7]
+      status: done
+      files:
+        - path: tests/test_template_generation_api.py
+          action: create
+          purpose: Cover strict 202 endpoint and BackgroundTasks contract.
+        - path: tests/test_template_workflow.py
+          action: create
+          purpose: Cover structured generation, Critic, refinement, and deterministic validation.
+        - path: tests/test_template_repository.py
+          action: create
+          purpose: Cover parameterized SQL, one-attempt writes, transactions, and activation behavior.
+        - path: tests/test_template_service.py
+          action: create
+          purpose: Cover separate retry boundaries and no-regeneration persistence behavior.
+      acceptance_criteria:
+        - "Tests reject dictionaries, unsupported template names, repeated placeholders, invalid and unsupported placeholders, subject, body_html, and unknown fields."
+        - "Tests prove Critic PASS/FAIL control flow, refinement-limit exhaustion, AI_RETRY_ATTEMPTS provider boundary, Pydantic rejection of attempt values outside 1-3, no provider retry on permanent/validation failures, one database write attempt for insert/activation/permanent conflict and no regeneration on persistence failure."
+        - "Tests prove confirmed commit failure triggers successful rollback before retry, DB_COMMIT_RETRY_ATTEMPTS database attempts, and no AI workflow rerun; unknown commit outcomes trigger neither retry nor same-job resubmission."
+        - "Tests prove exact valid-subset placeholder matching, initial activation, DDL/application-owned version assignment without max-plus-one logic, inactive replacement insertion, atomic replacement swap, uq/index conflict safety, full rollback on activation failure, and opt-in live database/OpenAI behavior."
+        - "Tests prove OPENAI_API_KEY loads as SecretStr and OPENAI_MODEL loads from .env with no source default, provider construction reads both only through Settings, and no API key/provider credential appears in source fixtures, logs, exception text, or test output."
+        - "Tests prove unknown commit outcomes cause neither write retry nor same-job resubmission and that separate-request duplicate prevention is not claimed without idempotency."
+        - "Tests verify Pydantic 422 validation and stable custom exception codes/messages for unsupported template/placeholders, transient/permanent AI failure, refinement exhaustion, uniqueness/index conflict, rollback failure, unknown commit outcome, and unexpected internal failure."
+        - "Tests verify endpoint, workflow, job, and transaction logs contain approved fields only and no secret, credential, prompt, provider response, generated HTML, raw SQL, or raw exception text."
+      test_scenarios:
+        - name: structured attempt helper preserves retry behavior
+          type: unit
+          expected: "The _invoke_attempt extraction preserves dictionary and Pydantic result validation; _invoke_structured retains configured provider retry, permanent-error stop, and validation-error stop behavior."
+        - name: environment retry settings are validated
+          type: security
+          expected: "Valid 1-3 .env values load and values outside 1-3 or missing required database/provider values fail Settings validation."
+        - name: provider settings are SecretStr and environment-backed
+          type: security
+          expected: "OPENAI_API_KEY is SecretStr from .env and OPENAI_MODEL is an environment-backed setting without a source default; provider construction has no hardcoded credential or model."
+        - name: strict request and 202 response
+          type: unit
+          expected: "Only the approved payload and response fields pass."
+        - name: workflow validation and retry classification
+          type: security
+          expected: "Unsupported placeholder, invalid HTML, permanent provider, and validation failures stop before persistence."
+        - name: live persistence and activation
+          type: integration
+          expected: "Opt-in PostgreSQL tests verify the actual existing-table contract, activation conflict handling, and approved DDL/application version boundary or skip safely."
+        - name: stable error mapping and 422 validation
+          type: security
+          expected: "Schema 422 and each custom business/internal exception produce fixed client-safe codes and generic details."
+        - name: lifecycle and leak-safe logging
+          type: security
+          expected: "Accepted/rejected, job, workflow, AI, transaction, conflict, commit, and rollback records contain allowlisted fields and leak no sensitive or raw content."
+        - name: unknown commit and rollback boundaries
+          type: integration
+          expected: "Unknown commit and rollback failures produce no write retry or resubmission and return the stable mapped outcome."
+        - name: confirmed commit failure is retried at the configured limit after rollback
+          type: security
+          expected: "Every retry follows successful rollback, the AI workflow executes once, and database attempts stop at DB_COMMIT_RETRY_ATTEMPTS."
+        - name: separate requests have no duplicate claim
+          type: security
+          expected: "Tests state and verify no duplicate prevention claim across separate requests because the table has no idempotency column."
+  out_of_scope:
+    - "Migration, DDL, and database provisioning implementation"
+    - "SQLAlchemy or Alembic dependencies"
+    - "RAG, embeddings, or vector databases"
+    - "Durable job tables, external queues, polling, or distributed workers"
+    - "Authentication and authorization changes"
+    - "Caching and cache refresh; caching remains deferred"
+  open_questions:
+    - "Does live database metadata exactly match the approved planning DDL, including types, defaults, constraint names, and partial-index predicate?"
+    - "What approved idempotency mechanism can safely prevent duplicate template versions when database write retries are needed?"
+    - "Are there immutable resource filenames or release provenance requirements beyond the version-controlled Markdown resources?"
+  incidents:
+    - "Planning incident: the original plan incorrectly included migration implementation, dictionary placeholders, cache refresh, application-calculated version sequencing, and idempotent database assumptions. This revision removes migrations, cache behavior, duplicate-risk database retries, and application next-version logic while preserving task IDs and dependencies."
+  evidence:
+    - "Status reconciliation 2026-12-17: T1-T9 are done from verified implementation and test evidence; T9 completion is local test completion and the 3 opt-in live skips do not negate its unit/integration suite completion."
+    - "Tester evidence 2026-12-17: uv sync completed; ruff passed; mypy found no issues in 32 source files; pytest collected 63 items with 60 passed and 3 live opt-in skips; compileall completed with no errors."
+    - "Live skip evidence: test_live_postgresql_lifespan_select_one skipped because LIVE_POSTGRES_TEST was not enabled; test_live_email_templates_contract_is_opt_in skipped because LIVE_POSTGRES_TEST was not enabled; test_live_openai_is_opt_in skipped because LIVE_OPENAI_TEST was not enabled."
+    - "No test files were changed for the _invoke_attempt extraction; existing workflow tests covered provider retries and permanent failures, and the full suite passed."
+    - "T9 evidence: 60 tests passed and 3 opt-in live tests skipped in the full pytest run; live PostgreSQL and OpenAI coverage safely require explicit opt-in and complete credentials."
+    - "T9 live contract blocker: LIVE_POSTGRES_TEST and LIVE_OPENAI_TEST were not enabled; no live metadata or provider execution was claimed."
+    - "T0 evidence: pyproject.toml and uv-generated requirements.txt are consistent for direct runtime/development dependencies; neither file contains SQLAlchemy or Alembic."
+    - "pyproject.toml declares FastAPI, Psycopg 3, LangGraph, LangChain OpenAI, Tenacity, Pydantic, and no SQLAlchemy or Alembic dependencies."
+    - "app/main.py already owns app.state.db_pool through lifespan and app/database/pool.py uses AsyncConnectionPool."
+    - "app/core/config.py uses BaseSettings env_file=.env and currently declares openai_api_key as SecretStr; revision requires OPENAI_MODEL to become environment-backed without a source default."
+    - "Repository scan found no existing template route, service, repository, workflow, resource, or table SQL implementation."
+    - "docs/kb/index.md and docs/kb/architecture.md record the same template-generation gaps and existing package layout."

@@ -34,10 +34,15 @@ class Settings(BaseSettings):
     db_pool_recycle: int = Field(default=1800, gt=0)
 
     # Database retry configuration
-    db_retry_attempts: int = Field(default=3, ge=1)
+    db_retry_attempts: int = Field(default=3, ge=1, le=3)
     db_retry_min_seconds: float = Field(default=1, gt=0)
     db_retry_max_seconds: float = Field(default=4, gt=0)
     db_retry_multiplier: float = Field(default=1, gt=0)
+
+    # AI and confirmed-commit retry configuration
+    ai_retry_attempts: int = Field(default=3, ge=1, le=3)
+    db_commit_retry_attempts: int = Field(default=3, ge=1, le=3)
+    max_refinement_count: int = Field(default=3, ge=1, le=3)
 
     @model_validator(mode="after")
     def validate_retry_bounds(self) -> "Settings":
@@ -51,7 +56,7 @@ class Settings(BaseSettings):
 
     # AI provider configuration
     openai_api_key: SecretStr
-    openai_model: str = "gpt-4.1-mini"
+    openai_model: str = Field(min_length=1)
 
 
 settings = Settings()  # type: ignore[call-arg]

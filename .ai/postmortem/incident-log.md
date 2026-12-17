@@ -31,12 +31,12 @@
 ## INC-0004 | 2026-12-15 | Live lifecycle test exceeded 30 lines
 - Agent / phase: refactorer / test refactor
 - Category: refactoring
-- Symptom: test_live_postgresql_lifespan_select_one was 47 lines, exceeding the project's over-30-line function concern.
-- Root cause: The test combined opt-in validation, settings loading, placeholder checks, lifespan execution, and assertions; the implementation lacked a check that extracted helpers before finalizing the test.
-- Resolution: The implementer split the test and supporting behavior into helper functions, leaving the main test within the 30-line limit.
+- Symptom: test_live_postgresql_lifespan_select_one was 47 lines, exceeding the project's over-30-line function concern. The 20261217 run separately found app/ai/agents.py::_invoke_structured at 31 lines.
+- Root cause: Changed functions/tests combined multiple responsibilities and the pre-completion review did not enforce the project's 30-line limit before refactor review.
+- Resolution: The implementer split the test and supporting behavior into helper functions, and extracted _invoke_attempt so _invoke_structured became 27 lines and final recheck found 66 changed application functions with no violations.
 - Prevention: L-004
-- Recurrence: 1 (2026-12-15)
-- Status: resolved
+- Recurrence: 2 (2026-12-15, 2026-12-17)
+- Status: mitigated
 
 ## INC-0006 | 2026-12-15 | uv-managed .venv Python module command was invoked incorrectly
 - Agent / phase: tooling / environment setup
@@ -61,11 +61,11 @@
 ## INC-0005 | 2026-12-15 | Live PostgreSQL startup validation blocked
 - Agent / phase: tester / live integration verification
 - Category: tooling
-- Symptom: Live startup/SELECT 1 and live lifespan tests could not execute because PostgreSQL credentials and a reachable instance were unavailable; the 20261215 follow-up again found the live check opt-in but unprovisioned.
+- Symptom: Live startup/SELECT 1 and live lifespan tests could not execute because PostgreSQL credentials and a reachable instance were unavailable; later runs again found opt-in PostgreSQL/OpenAI verification unprovisioned.
 - Root cause: The run environment was unprovisioned and the plan could not supply credentials; the process relied on explicit opt-in instead of assuming live-service availability.
-- Resolution: Live verification remains gated by LIVE_POSTGRES_TEST=1 and complete non-placeholder DB settings. The follow-up distinguished 9 focused passes and 16 full-suite passes plus 1 skip from a live PostgreSQL result; no live success was claimed.
+- Resolution: Live verification remains gated by LIVE_POSTGRES_TEST=1 and LIVE_OPENAI_TEST=1 plus complete non-placeholder settings. Final evidence distinguished 60 passes and 3 skips; no live PostgreSQL/PostgreSQL contract/OpenAI success was claimed.
 - Prevention: L-005
-- Recurrence: 3 (2026-12-15)
+- Recurrence: 4 (2026-12-15, 2026-12-17)
 - Status: open
 
 ## INC-0008 | 2026-12-15 | Broad health-check exception handling masked unexpected errors
@@ -87,3 +87,33 @@
 - Prevention: L-009
 - Recurrence: 1 (2026-12-15)
 - Status: open
+
+## INC-0010 | 2026-12-17 | Test accidentally invoked a real background task
+- Agent / phase: tester / endpoint test isolation
+- Category: testing
+- Symptom: An endpoint test setup allowed execution of a real background task instead of a mocked or isolated task boundary.
+- Root cause: The test handoff did not enforce a mock boundary around FastAPI BackgroundTasks before running the endpoint path; 5-why analysis reached missing test-scope isolation as the final process cause.
+- Resolution: The tester corrected the test to isolate the background task and the final suite passed with 60 tests and no failures.
+- Prevention: L-011
+- Recurrence: 1 (2026-12-17)
+- Status: mitigated
+
+## INC-0011 | 2026-12-17 | Plan overall and task statuses diverged
+- Agent / phase: orchestration / plan bookkeeping
+- Category: planning
+- Symptom: The plan overall status was done while T1-T8 remained pending and T9 was tested.
+- Root cause: Final pipeline status reconciliation updated the plan summary without applying consistent task-level completion states; 5-why analysis reached missing a terminal status reconciliation gate.
+- Resolution: The divergence is recorded as evidence; no plan file change was made because postmortem is restricted to postmortem artifacts.
+- Prevention: L-012
+- Recurrence: 1 (2026-12-17)
+- Status: open
+
+## INC-0012 | 2026-12-17 | Starlette 422 deprecation warnings
+- Agent / phase: refactorer / framework compatibility
+- Category: refactoring
+- Symptom: Seven Starlette 422 deprecation warnings were reported during testing and were later addressed where applicable.
+- Root cause: Changed code used or was compatible with a deprecated 422 status API and the pre-completion warning review did not require removal of deprecations introduced by changed files.
+- Resolution: Refactor verification used the current Starlette-compatible UNPROCESSABLE_CONTENT status mapping where applicable.
+- Prevention: L-010
+- Recurrence: 1 (2026-12-17)
+- Status: mitigated

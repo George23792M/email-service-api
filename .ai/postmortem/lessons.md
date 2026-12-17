@@ -13,10 +13,10 @@
   Why: Repository imports were not guaranteed from pytest's invocation context.
   Check: Collection resolves app imports without an external working-directory or global-interpreter dependency.
 
-- [L-004] agent: implementer | category: refactoring | status: active | seen: 1
-  Rule: Keep tests and functions to 30 lines or fewer; extract setup, opt-in checks, environment loading, and lifespan exercises into named helpers before completion.
-  Why: A live lifecycle test combined too many responsibilities and reached 47 lines.
-  Check: Re-read changed test and function bodies and verify no function exceeds 30 lines.
+- [L-004] agent: implementer | category: refactoring | status: RECURRING | seen: 2
+  Rule: Keep tests and functions to 30 lines or fewer; extract setup, opt-in checks, environment loading, lifespan exercises, and structured-provider retries into named helpers before completion.
+  Why: Changed test and implementation bodies combined too many responsibilities and reached 47 lines and 31 lines respectively.
+  Check: Re-read changed test and function bodies and verify no function exceeds 30 lines before refactor review.
 
 - [L-006] agent: tester | category: tooling | status: active | seen: 1
   Rule: Resolve and use the uv executable or the project virtual-environment Python executable before running uv/module commands; do not invoke uv as an ordinary module from a bare Python.
@@ -28,7 +28,7 @@
   Why: The route test assumed router exposure timing that did not match FastAPI/OpenAPI behavior.
   Check: The test explicitly builds OpenAPI or app routes before checking GET /health and public security metadata.
 
-- [L-005] agent: tester | category: tooling | status: RECURRING | seen: 3
+- [L-005] agent: tester | category: tooling | status: RECURRING | seen: 4
   Rule: Live external-service tests must require explicit opt-in plus complete non-placeholder credentials; skip with the exact missing prerequisite and never claim live startup or endpoint coverage.
   Why: Operator-provided PostgreSQL credentials and instance availability could not be established in the workspace across follow-ups.
   Check: The live test identifies opt-in status and missing variables; final evidence distinguishes passes, skips, live blockers, and never claims a live result without execution.
@@ -42,3 +42,18 @@
   Rule: Separate repository-baseline format failures from changes made by the current run; do not edit unrelated formatting differences unless explicitly approved.
   Why: A repository-wide format check exposed pre-existing differences outside the health-run source and test files.
   Check: Report exact unrelated files and preserve a clean source/test change boundary before declaring refactor or test completion.
+
+- [L-010] agent: all | category: refactoring | status: RECURRING | seen: 2
+  Rule: Run warning-visible tests and remove deprecations in changed code; use the framework-version-compatible API instead of deprecated aliases.
+  Why: Starlette 422 deprecation warnings remained until final refactor review and the project already encountered deprecated compatibility APIs.
+  Check: Test output has no warnings from changed files, and changed status/API calls use the locked framework's current symbol.
+
+- [L-011] agent: tester | category: testing | status: active | seen: 1
+  Rule: When testing FastAPI endpoints that schedule work, mock or replace every external/background callable before issuing the request and assert only the isolated scheduling boundary.
+  Why: A test accidentally crossed the endpoint boundary and invoked a real background task.
+  Check: Run the endpoint test and verify no real provider, database, queue, or background side effect occurs.
+
+- [L-012] agent: all | category: orchestration | status: active | seen: 1
+  Rule: Before completing a pipeline, reconcile the plan overall status and every task status from final evidence; use done only when all implementation tasks are done/tested as applicable and no unresolved task contradicts the summary.
+  Why: The terminal summary marked the plan done without updating T1-T8 from pending to their final states.
+  Check: Re-read the plan and verify overall status agrees with task statuses and the final test/live evidence.
