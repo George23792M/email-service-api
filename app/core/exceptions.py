@@ -63,6 +63,10 @@ class InternalFailureError(EmailTemplateError):
     """Unexpected internal failure."""
 
 
+class TemplateJobNotFoundError(EmailTemplateError):
+    """Template generation job lookup did not find a known job."""
+
+
 def _error_response(code: str, detail: str, status_code: int) -> JSONResponse:
     """Build a generic client-safe error response."""
     return JSONResponse(
@@ -75,6 +79,14 @@ def register_exception_handlers(app: FastAPI) -> None:
     _register_request_handlers(app)
     _register_ai_handlers(app)
     _register_transaction_handlers(app)
+    app.add_exception_handler(
+        TemplateJobNotFoundError,
+        cast(Any, _template_job_not_found_handler),
+    )
+    app.add_exception_handler(
+        InternalFailureError,
+        cast(Any, _internal_handler),
+    )
 
 
 def _register_request_handlers(app: FastAPI) -> None:
@@ -262,4 +274,16 @@ async def _internal_handler(
         "INTERNAL_ERROR",
         "Internal server error.",
         status.HTTP_500_INTERNAL_SERVER_ERROR,
+    )
+
+
+async def _template_job_not_found_handler(
+    request: Request,
+    exc: TemplateJobNotFoundError,
+) -> JSONResponse:
+    """Map malformed and unknown job IDs to one stable 404."""
+    return _error_response(
+        "TEMPLATE_JOB_NOT_FOUND",
+        "Template generation job not found.",
+        status.HTTP_404_NOT_FOUND,
     )

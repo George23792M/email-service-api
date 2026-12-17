@@ -4,6 +4,52 @@
 - [KB] Keep secrets and `.env` values out of KB entries; record variable names only.
 - [KB] Empty source files and missing tests are distinct gaps, not evidence of implementation.
 
+## 2026-12-17 - Planning context status-polling refresh
+- Trigger: Planning-context request for the approved template-generation status-polling plan at repository HEAD 42444f916fa95ec3ba09d06.
+- What worked:
+  - HEAD and git status confirmed the relevant application source and tests are unchanged; only prior KB changes and the approved untracked plan are present.
+  - Direct reads established the existing POST route, background service, strict schemas, exception handlers, logging fields, transaction behavior, and test conventions.
+  - Design Intelligence returned a dependency-reliability candidate for provider/database failure propagation.
+- What went wrong / was missing:
+  - The plan and existing source show no status registry, status schemas, or GET route.
+  - The current MCP candidate had to be recorded separately and not promoted to verified without implementation evidence.
+- Lesson (actionable rule for next time):
+  - Planning status polling by tracing the accepted POST, BackgroundTasks boundary, service persistence boundary, and exact response/exception conventions.
+  - Preserve process-local and multi-worker limitations as blockers/gaps, not as solved architecture.
+- KB files changed: engineering-problems.md and learnings.md
+- Confidence: high
+
+## 2026-12-17 - GET job-status refresh
+- Trigger: Mandatory Phase 0 refresh found the KB index at a644e035 while HEAD was 42444f9 and template-generation KB entries contradicted current source.
+- What worked:
+  - Absolute HEAD and working-tree reconciliation identified that application source was tracked and unchanged; only KB files were modified.
+  - Direct reads confirmed the POST 202 route, BackgroundTasks scheduling, strict schemas, LangGraph workflow, service transactions, repository SQL, and tests.
+  - Design Intelligence analyzed verified context and returned 0 candidate findings.
+- What went wrong / was missing:
+  - Several stale KB entries described template modules as absent even though they are implemented.
+  - The current source has no status lookup GET route or job-status store, despite correlation-only `job_id`.
+- Lesson (actionable rule for next time):
+  - Reconcile stale KB commit metadata and source claims against absolute HEAD, even when working-tree source is unchanged.
+  - Keep missing GET/status-store/idempotency behavior explicitly as gaps or candidate concerns, not verified implementation.
+- KB files changed: index, architecture, components/app, overview, design-patterns, database, infrastructure, engineering-problems, and learnings.
+- Confidence: high
+
+## 2026-12-17 - Template-generation implementation refresh
+- Trigger: User requested complete code-flow analysis and repository KB was stale because template-generation files were uncommitted.
+- What worked:
+  - HEAD and working-tree status established that implementation evidence was uncommitted.
+  - Direct reads verified endpoint, schemas, workflow, retries, service transactions, repository SQL, activation, logging, and tests.
+  - 60 tests passed and 3 live/external tests skipped.
+  - Design Intelligence returned 0 candidate findings.
+- What went wrong / was missing:
+  - The prior refresh incorrectly described template-generation modules as absent.
+  - The working tree differed substantially from the recorded HEAD implementation state.
+- Lesson (actionable rule for next time):
+  - Reconcile both HEAD and untracked/modified source files in refresh mode.
+  - Promote request-context features to verified only after direct symbol and test evidence.
+- KB files changed: index, overview, architecture, app component, database, engineering problems, and learnings.
+- Confidence: high
+
 ## 2026-12-17 - Template-generation refresh
 - Trigger: Stale-KB refresh for repository HEAD a644e0353b432f0232cf7f5653f994054578a8e7 and requested template-generation context.
 - What worked:

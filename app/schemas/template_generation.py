@@ -1,5 +1,7 @@
 """Pydantic schemas for template generation."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SUBSCRIPTION_PLACEHOLDERS = frozenset(
@@ -45,3 +47,32 @@ class TemplateGenerateResponse(BaseModel):
     job_id: str
     template_name: str
     status: str
+
+
+class TemplateStatusProcessingResponse(BaseModel):
+    """Strict processing status response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    template_name: str
+    status: Literal["processing"]
+
+
+class TemplateStatusCompletedResponse(BaseModel):
+    """Strict completed status response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    template_name: str
+    status: Literal["completed"]
+    subject: str
+    body: str
+
+
+class TemplateStatusFailedResponse(BaseModel):
+    """Strict failed status response with no failure details."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    template_name: str
+    status: Literal["failed"]

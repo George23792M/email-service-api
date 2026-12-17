@@ -35,7 +35,7 @@
 - Root cause: Changed functions/tests combined multiple responsibilities and the pre-completion review did not enforce the project's 30-line limit before refactor review.
 - Resolution: The implementer split the test and supporting behavior into helper functions, and extracted _invoke_attempt so _invoke_structured became 27 lines and final recheck found 66 changed application functions with no violations.
 - Prevention: L-004
-- Recurrence: 2 (2026-12-15, 2026-12-17)
+- Recurrence: 3 (2026-12-15, 2026-12-17)
 - Status: mitigated
 
 ## INC-0006 | 2026-12-15 | uv-managed .venv Python module command was invoked incorrectly
@@ -61,11 +61,11 @@
 ## INC-0005 | 2026-12-15 | Live PostgreSQL startup validation blocked
 - Agent / phase: tester / live integration verification
 - Category: tooling
-- Symptom: Live startup/SELECT 1 and live lifespan tests could not execute because PostgreSQL credentials and a reachable instance were unavailable; later runs again found opt-in PostgreSQL/OpenAI verification unprovisioned.
+- Symptom: Live startup/SELECT 1 and live lifespan tests could not execute because PostgreSQL credentials and a reachable instance were unavailable; later runs again found opt-in PostgreSQL/OpenAI verification unprovisioned, including this 20261217 status-polling run.
 - Root cause: The run environment was unprovisioned and the plan could not supply credentials; the process relied on explicit opt-in instead of assuming live-service availability.
 - Resolution: Live verification remains gated by LIVE_POSTGRES_TEST=1 and LIVE_OPENAI_TEST=1 plus complete non-placeholder settings. Final evidence distinguished 60 passes and 3 skips; no live PostgreSQL/PostgreSQL contract/OpenAI success was claimed.
 - Prevention: L-005
-- Recurrence: 4 (2026-12-15, 2026-12-17)
+- Recurrence: 5 (2026-12-15, 2026-12-17)
 - Status: open
 
 ## INC-0008 | 2026-12-15 | Broad health-check exception handling masked unexpected errors
@@ -115,5 +115,15 @@
 - Root cause: Changed code used or was compatible with a deprecated 422 status API and the pre-completion warning review did not require removal of deprecations introduced by changed files.
 - Resolution: Refactor verification used the current Starlette-compatible UNPROCESSABLE_CONTENT status mapping where applicable.
 - Prevention: L-010
+- Recurrence: 1 (2026-12-17)
+- Status: mitigated
+
+## INC-0013 | 2026-12-17 | Status service tests exceeded 30 lines
+- Agent / phase: refactorer / test maintainability
+- Category: refactoring
+- Symptom: Refactor review found test_successful_background_execution_completes_after_persistence at 39 lines and test_database_and_unexpected_failures_set_failed_status at 36 lines. No implementation defects or test failures occurred.
+- Root cause: Test task planning and pre-completion implementation checks did not require source and test functions to be counted and split into named setup/execution/assertion helpers before refactor review; 5-whys reached missing upfront 30-line structural enforcement for test bodies.
+- Resolution: The implementer extracted named helpers and split assertions. The refactor length recheck measured 74 functions and found zero violations.
+- Prevention: L-004
 - Recurrence: 1 (2026-12-17)
 - Status: mitigated

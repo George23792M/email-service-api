@@ -17,6 +17,7 @@ from app.core.exceptions import (
 )
 from app.repositories.template_repository import TemplateRepository
 from app.schemas.template_generation import TemplateGenerateRequest
+from app.services.job_status_registry import job_status_registry
 
 logger = logging.getLogger(__name__)
 
@@ -41,9 +42,21 @@ class TemplateGenerationService:
         request: TemplateGenerateRequest,
     ) -> None:
         """Run generation once and persist the already-generated result."""
+        job_status_registry.mark_processing(job_id)
         self._log_job_started(job_id, request.template_name)
-        generated = await self._run_workflow(request)
-        await self._persist_generated(job_id, request, generated)
+        try:
+            generated = await self._run_workflow(request)
+            await self._persist_generated(job_id, request, generated)
+        except Exception:
+            job_status_registry.mark_failed(job_id, request.template_name)
+            self._log_job_failed(job_id, request.template_name)
+            raise
+        job_status_registry.mark_completed(
+            job_id,
+            request.template_name,
+            str(generated["subject"]),
+            str(generated["body_html"]),
+        )
         self._log_job_completed(job_id, request.template_name)
 
     def _log_job_started(self, job_id: str, template_name: str) -> None:
@@ -91,6 +104,17 @@ class TemplateGenerationService:
                 "job_id": job_id,
                 "template_name": template_name,
                 "status_category": "completed",
+            },
+        )
+
+    def _log_job_failed(self, job_id: str, template_name: str) -> None:
+        """Log fixed job failure fields without exception or content details."""
+        logger.error(
+            "Template job failed",
+            extra={
+                "job_id": job_id,
+                "template_name": template_name,
+                "status_category": "failed",
             },
         )
 

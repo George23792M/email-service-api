@@ -50,24 +50,64 @@
   - The implementation and test evidence confirm the concern is real for this route.
 - Known gaps: Unexpected programming exceptions are intentionally not converted to unhealthy responses.
 
-## EP-004 — Candidate context: asynchronous template generation
-- Rule ID: no MCP finding; design context gap
+## EP-004 — Verified: asynchronous template generation and persistence
+- Rule ID: no MCP finding; direct source verification
 - Matched keywords: `asynchronous`, `background`, `generation`, `database`, `retry`, `rollback`
-- Verification status: **candidate**
-- Description: The requested template-generation feature would combine a 202 response, background LangGraph execution, retry behavior, PostgreSQL writes, and transaction rollback.
-- Why it matters: A background job must isolate request completion from eventual execution, ensure database writes are atomic, and avoid duplicate active rows.
+- Verification status: **verified**
+- Description: Template acceptance is asynchronous via process-local FastAPI BackgroundTasks, followed by LangGraph provider work and a service-owned PostgreSQL transaction.
+- Why it matters: Request completion is separated from AI and database completion; confirmed commit failures are retried only after rollback, while unknown outcomes and permanent conflicts stop safely.
 - Supporting source files and symbols:
-  - `app/main.py:lifespan`
-  - `app/database/pool.py`
-  - `app/ai/` scaffold
-  - `pyproject.toml` Tenacity and LangGraph dependencies
+  - `app/api/v1/endpoints/templates.py:generate_template`
+  - `app/services/template_generation.py:TemplateGenerationService`
+  - `app/repositories/template_repository.py:TemplateRepository`
+  - `app/ai/workflow.py:run_template_workflow`
 - Engineering observations:
-  - No template route, job abstraction, workflow, repository, table, or migration exists yet.
-  - These concerns describe the requested implementation, not verified current behavior.
-- Known gaps: Implementation evidence and tests are required before promoting this finding.
+  - `job_id` is correlation-only; no polling or durable job state exists.
+  - Repository SQL is parameterized and has no transaction control.
+  - Unknown commit outcomes are neither retried nor rolled back automatically.
+- Known gaps: Live table metadata and live provider/database behavior remain opt-in.
+
+## EP-005 — Candidate: job-status lookup and idempotency
+- Rule ID: no MCP finding; direct request-context verification
+- Matched keywords: `job_id`, `status`, `background`, `asynchronous`, `idempotency`
+- Verification status: **candidate**
+- Description: The POST endpoint creates a UUID and schedules a process-local background task, but source provides no status store or GET route keyed by `job_id`.
+- Why it matters: A client cannot reliably observe processing/completion, restart behavior can lose status, and duplicate POSTs are not explicitly prevented or deduplicated.
+- Supporting source files and symbols:
+  - `app/api/v1/endpoints/templates.py:generate_template`
+  - `app/services/template_generation.py:execute_template_job`
+  - `app/schemas/template_generation.py:TemplateGenerateResponse`
+- Engineering observations:
+  - The POST 202 contract contains `job_id`, `template_name`, and `status="accepted"` only.
+  - No `GET /api/v1/templates/...` route or status response model exists.
+  - No in-memory dictionary, database job table, queue, cache, or idempotency key handling exists in source.
+- Known gaps:
+  - Processing and completion status semantics are not defined in an implementation store.
+  - Successful response fields `subject` and `body` are not exposed through a job lookup.
+  - Migration and durable queue scope remain excluded.
+
+  ## EP-006 — Candidate: external provider and database failure propagation
+  - Rule ID: `dependency_reliability`
+  - Matched keywords: `provider failure`
+  - Verification status: **candidate**
+  - Description: Template execution depends on an OpenAI provider and PostgreSQL, and provider or database failures can leave an accepted background job in an unknown terminal state unless the status lifecycle handles every mapped and unexpected outcome.
+  - Why it matters: A status-polling feature must distinguish successful persistence from provider, commit, rollback, conflict, and unexpected database failures while avoiding raw exception details in logs or responses.
+  - Supporting source files and symbols:
+    - `app/services/template_generation.py:execute_template_job`
+    - `app/services/template_generation.py:TemplateGenerationService.execute_template_job`
+    - `app/services/template_generation.py:TemplateGenerationService._persist_with_confirmed_commit_retries`
+    - `app/core/exceptions.py:EmailTemplateError`
+    - `app/api/v1/endpoints/templates.py:generate_template`
+  - Engineering observations:
+    - The existing service has provider workflow and commit/rollback paths but no status transition or exception classification at the accepted-job boundary.
+    - Existing custom exceptions already provide stable client mappings, but background failures must be converted to the separate process-local `failed` status.
+  - Known gaps:
+    - Supporting project evidence for the exact status failure mapping is present in source and the approved plan.
+    - External live provider/database behavior remains opt-in and unavailable without credentials.
+    - The MCP finding is not evidence of a durable reliability mechanism; process-local state remains restart-limited.
 
 ## Analysis status
-The Design Intelligence service was available and returned 0 candidate findings. Existing health/database findings were revalidated against implemented source and tests. EP-004 is a request-context gap, not a promoted MCP finding.
+  The Design Intelligence service was available and returned one candidate finding, `dependency_reliability`; EP-006 records that finding without promoting it to a verified architectural concern. Existing health/database findings were revalidated against implemented source and tests. EP-004 and EP-005 are direct request-context observations, not promoted MCP findings.
 
-Sources: pyproject.toml, app/main.py, app/core/config.py, app/database/pool.py, app/api/v1/endpoints/health.py, tests/test_database_pool.py, tests/test_health.py, .env.example
+Sources: pyproject.toml, app/main.py, app/core/config.py, app/database/pool.py, app/api/v1/endpoints/health.py, app/api/v1/endpoints/templates.py, app/services/template_generation.py, app/schemas/template_generation.py, tests/test_database_pool.py, tests/test_health.py, tests/test_template_generation_api.py, .env.example
 Verified: 2026-12-17

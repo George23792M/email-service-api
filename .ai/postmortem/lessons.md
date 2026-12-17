@@ -13,10 +13,10 @@
   Why: Repository imports were not guaranteed from pytest's invocation context.
   Check: Collection resolves app imports without an external working-directory or global-interpreter dependency.
 
-- [L-004] agent: implementer | category: refactoring | status: RECURRING | seen: 2
-  Rule: Keep tests and functions to 30 lines or fewer; extract setup, opt-in checks, environment loading, lifespan exercises, and structured-provider retries into named helpers before completion.
-  Why: Changed test and implementation bodies combined too many responsibilities and reached 47 lines and 31 lines respectively.
-  Check: Re-read changed test and function bodies and verify no function exceeds 30 lines before refactor review.
+- [L-004] agent: implementer | category: refactoring | status: RECURRING | seen: 3
+  Rule: Before completion, count every changed source function and test function; keep each at 30 lines or fewer and extract setup, execution, assertion, opt-in, environment, lifespan, and external-service steps into named helpers before refactor review.
+  Why: Changed test and implementation bodies repeatedly combined distinct responsibilities and exceeded the 30-line limit.
+  Check: Measure changed source and test bodies before the task is done; report zero over-30-line results or split them and re-count before refactor review.
 
 - [L-006] agent: tester | category: tooling | status: active | seen: 1
   Rule: Resolve and use the uv executable or the project virtual-environment Python executable before running uv/module commands; do not invoke uv as an ordinary module from a bare Python.
@@ -28,7 +28,7 @@
   Why: The route test assumed router exposure timing that did not match FastAPI/OpenAPI behavior.
   Check: The test explicitly builds OpenAPI or app routes before checking GET /health and public security metadata.
 
-- [L-005] agent: tester | category: tooling | status: RECURRING | seen: 4
+- [L-005] agent: tester | category: tooling | status: RECURRING | seen: 5
   Rule: Live external-service tests must require explicit opt-in plus complete non-placeholder credentials; skip with the exact missing prerequisite and never claim live startup or endpoint coverage.
   Why: Operator-provided PostgreSQL credentials and instance availability could not be established in the workspace across follow-ups.
   Check: The live test identifies opt-in status and missing variables; final evidence distinguishes passes, skips, live blockers, and never claims a live result without execution.

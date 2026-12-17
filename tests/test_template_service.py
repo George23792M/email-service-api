@@ -11,11 +11,14 @@ from pydantic import SecretStr
 
 from app.core.config import Settings
 from app.core.exceptions import (
+    AIProviderPermanentError,
     CommitConfirmedFailureError,
     PermanentConflictOrActivationError,
+    TransactionRollbackError,
     UnknownCommitOutcomeError,
 )
 from app.schemas.template_generation import TemplateGenerateRequest
+from app.services.job_status_registry import job_status_registry
 from app.services.template_generation import TemplateGenerationService
 
 
@@ -50,6 +53,36 @@ def make_connection_context(connection: object) -> object:
     context.__aenter__ = AsyncMock(return_value=connection)
     context.__aexit__ = AsyncMock(return_value=None)
     return context
+
+
+def make_background_status_service(
+    monkeypatch: pytest.MonkeyPatch,
+    generated: dict[str, object],
+) -> tuple[TemplateGenerationService, str]:
+    """Build a registered service with an isolated workflow result."""
+    job_id = str(uuid4())
+    job_status_registry.register_accepted(job_id, "SUBSCRIPTION_EMAIL")
+    service = TemplateGenerationService(
+        cast(Any, object()),
+        cast(Any, object()),
+        make_settings(),
+    )
+    monkeypatch.setattr(
+        service,
+        "_run_workflow",
+        AsyncMock(return_value=generated),
+    )
+    return service, job_id
+
+
+async def assert_processing_during_persistence(
+    persist_job_id: str,
+    request: TemplateGenerateRequest,
+    generated: dict[str, object],
+) -> None:
+    """Verify processing status remains visible during persistence."""
+    snapshot = job_status_registry.lookup(persist_job_id)
+    assert snapshot["status"] == "processing"
 
 
 @pytest.mark.asyncio
@@ -206,3 +239,95 @@ async def test_rollback_failure_stops_database_retry() -> None:
             ["customer_name"],
         )
     assert pool.connection.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_successful_background_execution_completes_after_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Status becomes completed only after persisted workflow output succeeds."""
+    service, job_id = make_background_status_service(
+        monkeypatch,
+        {
+            "subject": "Welcome",
+            "body_html": "<p>{{customer_name}}</p>",
+        },
+    )
+    monkeypatch.setattr(
+        service,
+        "_persist_generated",
+        assert_processing_during_persistence,
+    )
+    await service.execute_template_job(job_id, make_request())
+    assert job_status_registry.lookup(job_id) == {
+        "template_name": "SUBSCRIPTION_EMAIL",
+        "status": "completed",
+        "subject": "Welcome",
+        "body": "<p>{{customer_name}}</p>",
+    }
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        CommitConfirmedFailureError(),
+        UnknownCommitOutcomeError(),
+        TransactionRollbackError(),
+        PermanentConflictOrActivationError(),
+        psycopg.OperationalError("database secret"),
+        RuntimeError("unexpected secret"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_database_and_unexpected_failures_set_failed_status(
+    error: Exception,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Persistence failures set failed status and retain no content or exception."""
+    service, job_id = make_background_status_service(
+        monkeypatch,
+        {
+            "subject": "secret subject",
+            "body_html": "<script>secret body</script>",
+        },
+    )
+    monkeypatch.setattr(
+        service,
+        "_persist_generated",
+        AsyncMock(side_effect=error),
+    )
+    with pytest.raises(type(error)):
+        await service.execute_template_job(job_id, make_request())
+    snapshot = job_status_registry.lookup(job_id)
+    assert snapshot == {
+        "template_name": "SUBSCRIPTION_EMAIL",
+        "status": "failed",
+    }
+    assert "subject" not in snapshot
+    assert "body" not in snapshot
+    assert "secret" not in str(snapshot)
+
+
+@pytest.mark.asyncio
+async def test_mapped_application_failure_sets_failed_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mapped provider failure fails safely without generated content."""
+    job_id = str(uuid4())
+    job_status_registry.register_accepted(job_id, "SUBSCRIPTION_EMAIL")
+    service = TemplateGenerationService(
+        cast(Any, object()),
+        cast(Any, object()),
+        make_settings(),
+    )
+    monkeypatch.setattr(
+        service,
+        "_run_workflow",
+        AsyncMock(side_effect=AIProviderPermanentError("provider secret")),
+    )
+    with pytest.raises(AIProviderPermanentError):
+        await service.execute_template_job(job_id, make_request())
+    assert job_status_registry.lookup(job_id) == {
+        "template_name": "SUBSCRIPTION_EMAIL",
+        "status": "failed",
+    }

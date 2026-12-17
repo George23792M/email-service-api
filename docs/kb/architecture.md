@@ -1,34 +1,37 @@
 # Architecture
 
 ## Current state
-The project uses a package layout under `app/`. The FastAPI entry point, PostgreSQL async pool lifecycle, and public health endpoint are implemented. Template-generation API, service, repository, schema, and AI workflow implementations are absent.
+The project uses a package layout under `app/`. FastAPI owns the lifespan-managed PostgreSQL pool, health endpoint, and template router; the template feature is separated into Pydantic schemas, service orchestration, repository SQL, and LangGraph AI nodes.
 
 ```mermaid
 flowchart TD
   Config["app/core/config.py<br/>Pydantic Settings"] --> Startup["app/main.py lifespan"]
-  Startup --> API["app/api/v1/endpoints<br/>health implemented"]
+  Startup --> API["app/api/v1/endpoints<br/>health and templates"]
   Startup --> Pool["app/database/pool.py<br/>AsyncConnectionPool"]
   Pool --> PostgreSQL["PostgreSQL"]
-  API --> Services["app/services<br/>template service not implemented"]
-  Services --> Repositories["app/repositories<br/>template repository not implemented"]
+  API --> Services["app/services/template_generation.py"]
+  Services --> Workflow["app/ai/workflow.py"]
+  Services --> Repositories["app/repositories/template_repository.py"]
   Repositories --> Pool
-  AI["app/ai<br/>scaffold only"] -. planned .-> Services
+  Workflow --> AI["LangGraph nodes and OpenAI provider"]
 ```
 
 ## Entry points
 - `app/main.py:lifespan` creates and opens `AsyncConnectionPool`, performs `SELECT 1`, stores the pool on `app.state.db_pool`, and closes it in `finally`.
 - `app/main.py:app` creates the FastAPI application with `title=settings.app_name` and the lifespan handler.
-- `app.main.app` includes `health_router` for `GET /health`.
-- The root `main.py` is absent in HEAD.
+- `app/main.py` includes `health_router` and `templates_router`.
+- `app/api/v1/endpoints/health.py:health_check` implements `GET /health`.
+- `app/api/v1/endpoints/templates.py:generate_template` implements `POST /api/v1/templates/generate` with HTTP 202 and process-local `BackgroundTasks`.
+- No template job-status GET route or status lookup component exists in source.
 
 ## Package roles
-- `app/api/v1/endpoints`: HTTP endpoints; `health.py` is implemented, template endpoints are absent.
+- `app/api/v1/endpoints`: HTTP endpoints; health and template POST endpoints are implemented.
 - `app/core`: configuration.
 - `app/database`: implemented async PostgreSQL pool lifecycle.
-- `app/repositories`: scaffold; template data access is absent.
-- `app/services`: scaffold; template generation orchestration is absent.
-- `app/schemas`: scaffold; template request/response models are absent.
-- `app/ai`: scaffold directories for agents, nodes, prompts, resources, and workflow; no workflow code exists.
+- `app/repositories`: template repository implements parameterized PostgreSQL insert, activation, and deactivation SQL.
+- `app/services`: template generation service owns workflow execution and database transactions.
+- `app/schemas`: strict Pydantic request and POST 202 response models are implemented.
+- `app/ai`: LangGraph workflow, agents, validator, prompts, and state are implemented.
 
 Sources: app/main.py, app/database/pool.py, app/core/config.py, app/api/v1/endpoints/health.py, app/api/, app/ai/, app/services/, app/repositories/, app/schemas/
 Verified: 2026-12-17

@@ -33,12 +33,12 @@ The names correspond to `.env.example` variables. Values are not recorded in the
 - `app/main.py:lifespan` opens, checks, stores, and closes the pool.
 
 ## Gaps
-- No migrations or models exist.
-- No `email_templates` table DDL or migration exists.
-- No active-version partial unique index exists.
-- No service/repository transaction and rollback implementation exists.
-- Tenacity settings are declared, but no database retry decorator or database rollback implementation is present.
-- No live PostgreSQL connection is configured or verified by default.
+- No migration or table-DDL implementation exists; project runtime assumes an existing approved contract.
+- Live metadata for `email_templates` has not been verified.
+- `TemplateRepository` executes parameterized SQL and never commits or rolls back.
+- `TemplateGenerationService` owns pool connection contexts, commit, explicit rollback, and confirmed-commit retry.
+- The POST job stores no status or generated subject/body in a job-status structure.
+- The persisted `email_templates` row contains generated template data, but no repository method or GET route maps `job_id` to that result.
 - `psycopg-pool` is declared; previous KB claim that it was missing was stale.
 
 Sources: app/core/config.py, app/main.py, app/database/pool.py, app/api/v1/endpoints/health.py, .env.example, pyproject.toml, uv.lock

@@ -45,10 +45,24 @@ placeholder values are rejected. The 202 response contains only `job_id`,
 `template_name`, and `status`.
 
 Execution uses FastAPI `BackgroundTasks` and is process-local and nondurable.
-Restarts lose pending tasks. There is no polling, completion retrieval, or
-durable job tracking. `job_id` is correlation-only and does not provide
+Restarts lose pending tasks and any in-memory status. There is no distributed
+or durable job tracking. `job_id` is correlation-only and does not provide
 duplicate prevention across separate requests. The existing table contract has
 no idempotency column.
+
+Use `GET /api/v1/templates/generate/{job_id}` to poll a job created on this
+process. Processing returns exactly `template_name` and `status="processing"`.
+Completed returns exactly `template_name`, `status="completed"`, `subject`, and
+`body`. Failed returns exactly `template_name` and `status="failed"` and never
+returns generated content or exception details. Unknown or malformed job IDs
+return the stable 404 contract `TEMPLATE_JOB_NOT_FOUND`.
+
+This status registry is process-local and bounded; it is lost on process restart
+and is not shared across multiple workers or replicas. Status polling does not
+query PostgreSQL. Live status is therefore unavailable after restart or on a
+different worker. FastAPI `BackgroundTasks`, PostgreSQL, provider calls, DDL,
+idempotency, queues, caching, and durable status storage remain separate
+concerns; this feature adds no migrations or durable queue mechanism.
 
 The approved `email_templates` contract includes `id UUID`,
 `template_name varchar(100)`, `version int`, `subject text`, `body_html text`,

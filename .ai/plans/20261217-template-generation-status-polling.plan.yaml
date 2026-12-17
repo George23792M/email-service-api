@@ -1,0 +1,191 @@
+plan:
+  id: 20261217-template-generation-status-polling
+  title: Add process-local template generation status polling
+  goal: Add a GET status route that reports processing state and, only after successful persistence, the completed subject and body while preserving the POST 202 and job_id correlation contract.
+  created: 2026-12-17
+  status: done
+  context:
+    language: python
+    frameworks: [fastapi]
+    standards: [python, fastapi]
+    build_command: "uv sync"
+    test_command: "uv run pytest"
+    conventions:
+      - "application source is under app/ by layer: api/v1/endpoints, services, schemas, repositories"
+      - "tests are under tests/ and use pytest/TestClient"
+      - "FastAPI routes use APIRouter prefixes and Pydantic response models"
+      - "Pydantic Settings owns configuration; logging uses module-level loggers and allowlisted fields"
+  assumptions:
+    - "Existing route convention is /api/v1/templates/generate/{job_id}; it follows the templates router prefix and does not require database or worker changes."
+  risks:
+    - "A process-local registry is lost on restart and is not shared across workers or replicas."
+    - "FastAPI BackgroundTasks are not durable and may be lost if the process exits."
+    - "There is no idempotency mechanism, so status is correlation-only and duplicate POST requests remain separate jobs."
+  unresolved_blockers:
+    - "Live PostgreSQL/OpenAI execution remains blocked unless operator opt-in and complete credentials are supplied."
+    - "The registry replacement is future work: durable or cross-worker status needs an approved store and migration/DDL contract."
+  approval_gate: "Implement only process-local in-memory status under the existing router convention; do not add migrations, DDL, caching, queues, workers, vector/RAG, durable storage, or idempotency."
+  tasks:
+    - id: T10
+      title: Add process-local status registry and response schemas
+      description: Create an application-owned registry that stores template_name and processing/completed/failed state plus completed subject and body; add strict Pydantic processing, completed, and failed response shapes that contain no generated content or exception details. Keep registration in process memory and expose small testable operations.
+      depends_on: []
+      status: done
+      files:
+        - path: app/services/job_status_registry.py
+          action: create
+          purpose: Own process-local job state transitions and bounded lookup.
+          symbols: [JobStatusRegistry, job_status_registry]
+        - path: app/schemas/template_generation.py
+          action: edit
+          purpose: Add strict status and unknown-job response contracts without changing the POST 202 schema.
+          symbols: [TemplateStatusProcessingResponse, TemplateStatusCompletedResponse, TemplateStatusFailedResponse]
+      acceptance_criteria:
+        - "The registry registers accepted jobs, transitions processing/completed/failed, and retains completed subject/body."
+        - "Processing and failed responses contain exactly template_name and status; completed responses contain exactly template_name, status, subject, and body."
+        - "Database/provider exception details and subject/body are never retained on failed status or exposed by the failed response shape."
+        - "Registry state is documented as process-local and is reset on process restart."
+      security_notes:
+        - "A01/A04: treat job_id as opaque and return only allowlisted fields; never expose internal exceptions or registry internals."
+      test_scenarios:
+        - name: registry transition stores completed content
+          type: unit
+          expected: "A registered job transitions processing to completed and returns exact subject/body fields."
+        - name: failed transition has no generated content
+          type: unit
+          expected: "A failed job exposes template_name/status only and never body or subject."
+        - name: unknown registry lookup is isolated
+          type: unit
+          expected: "A missing job has no state leak and is represented by an empty lookup result."
+    - id: T11
+      title: Add the status GET route and preserve POST behavior
+      description: Register GET /api/v1/templates/generate/{job_id} on the existing templates APIRouter and use the process-local registry for lookup only; map unknown or malformed job IDs to HTTP 404 JSON {"code":"TEMPLATE_JOB_NOT_FOUND","detail":"Template generation job not found."}. Return an existing failed job with HTTP 200 and exactly template_name/status; reserve a generic HTTP 500 for unexpected status-lookup/system failures. Register accepted status before scheduling while keeping POST HTTP 202 and exactly three existing response fields; a later database failure may not change or return a synchronous POST response.
+      depends_on: [T10]
+      status: done
+      files:
+        - path: app/api/v1/endpoints/templates.py
+          action: edit
+          purpose: Add status lookup and initialize process-local accepted state for POST jobs.
+          symbols: [generate_template, get_template_generation_status]
+        - path: app/core/exceptions.py
+          action: edit
+          purpose: Add one stable client-safe not-found mapping if the existing exception pattern is reused.
+          symbols: [TemplateJobNotFoundError, register_exception_handlers]
+      acceptance_criteria:
+        - "POST remains HTTP 202 and returns exactly job_id, template_name, and status accepted."
+        - "GET /api/v1/templates/generate/{job_id} returns HTTP 200 with processing template_name/status, completed template_name/status/subject/body, or failed template_name/status; failed responses expose no subject/body or database/provider exception details."
+        - "Status lookup performs no database query in this process-local implementation; unexpected lookup/system failures return HTTP 500 JSON {\"code\":\"INTERNAL_ERROR\",\"detail\":\"Internal server error.\"} using the stable API error style."
+        - "Unknown or malformed job IDs return HTTP 404 JSON {\"code\":\"TEMPLATE_JOB_NOT_FOUND\",\"detail\":\"Template generation job not found.\"} and do not leak registry state."
+      security_notes:
+        - "A01/A04: validate the route parameter as an opaque identifier, hide unknown or malformed jobs with HTTP 404 JSON {\"code\":\"TEMPLATE_JOB_NOT_FOUND\",\"detail\":\"Template generation job not found.\"}, and return only allowlisted fields."
+        - "A09: log job_id/template_name/status only with fixed messages and no subject, body, secrets, or exceptions."
+      test_scenarios:
+        - name: processing status shape
+          type: integration
+          expected: "An accepted in-memory job returns template_name/status with status processing."
+        - name: completed status shape
+          type: integration
+          expected: "A completed in-memory job returns exactly template_name/status/subject/body."
+        - name: existing failed status shape
+          type: integration
+          expected: "An existing failed in-memory job returns HTTP 200 with exactly template_name/status and no subject/body or exception details."
+        - name: unexpected status lookup failure
+          type: integration
+          expected: "An unexpected registry/system failure returns HTTP 500 JSON {\"code\":\"INTERNAL_ERROR\",\"detail\":\"Internal server error.\"}."
+        - name: unknown or malformed job is exact 404
+          type: security
+          expected: "Unknown and malformed job IDs receive HTTP 404 JSON {\"code\":\"TEMPLATE_JOB_NOT_FOUND\",\"detail\":\"Template generation job not found.\"}"
+        - name: status lookup has no database side effect
+          type: integration
+          expected: "GET polling uses only the process-local registry and does not invoke the database pool."
+    - id: T12
+      title: Connect background execution to status transitions
+      description: Update execute_template_job and service lifecycle so accepted jobs become processing, successful persistence stores subject/body and completed status, and application or database failures become failed. Database-specific outcomes include a confirmed commit failure, unknown commit outcome, rollback failure, conflict, or unexpected DB failure. Preserve no AI regeneration, retry boundaries, and existing transaction behavior. The POST stays HTTP 202 and cannot synchronously expose a later database 500.
+      depends_on: [T10]
+      status: done
+      files:
+        - path: app/services/template_generation.py
+          action: edit
+          purpose: Bridge the existing workflow/persistence lifecycle to process-local status transitions.
+          symbols: [execute_template_job, TemplateGenerationService]
+      acceptance_criteria:
+        - "A background job transitions accepted to processing before workflow execution."
+        - "Only successful workflow and persistence completion stores subject/body and status completed."
+        - "Confirmed commit failure, unknown commit outcome, rollback failure, conflict, and unexpected DB failure set status=failed and log only existing allowlisted fields; no subject/body or raw exception/provider/database details reach status or logs."
+        - "Existing AI, Psycopg, commit, rollback, retry, and custom exception behavior remains unchanged outside status transition/logging and the POST remains HTTP 202."
+      security_notes:
+        - "A09: status failures may log job_id/template_name/status_category only; never log generated HTML, provider text, SQL, credentials, or raw exceptions."
+      test_scenarios:
+        - name: successful execution completes status
+          type: unit
+          expected: "The registry becomes completed with subject and body only after persistence succeeds."
+        - name: mapped application failure becomes failed
+          type: unit
+          expected: "A known EmailTemplateError leaves no generated content and records failed."
+        - name: database failure becomes failed status
+          type: unit
+          expected: "Confirmed commit failure, unknown outcome, rollback failure, conflict, or unexpected DB failure sets status=failed without subject/body or exception details."
+        - name: asynchronous database failure keeps POST accepted
+          type: integration
+          expected: "POST still returns HTTP 202; the later database failure is reflected only as failed polling status."
+        - name: provider workflow failure remains failed and content-free
+          type: unit
+          expected: "Workflow exceptions set failed status and retain neither subject/body nor exception text."
+    - id: T13
+      title: Hand status behavior to the tester
+      description: "Tester handoff: add unit and isolated integration coverage for registry transitions, POST/GET route shapes, unknown-ID behavior, existing failed-job polling, unexpected status-lookup failure, background task completion, database/application failures, and no external side effects."
+      depends_on: [T11, T12]
+      status: done
+      files:
+        - path: tests/test_template_generation_api.py
+          action: edit
+          purpose: Extend isolated endpoint tests to cover 202, processing, completed, failed, and unknown-job behavior.
+        - path: tests/test_template_service.py
+          action: edit
+          purpose: Verify status transitions occur around workflow and confirmed persistence boundaries.
+      acceptance_criteria:
+        - "Tests prove exact POST and GET JSON shapes, including existing failed job HTTP 200 with template_name/status only and unknown/malformed job HTTP 404 JSON {\"code\":\"TEMPLATE_JOB_NOT_FOUND\",\"detail\":\"Template generation job not found.\"}; unexpected lookup/system failure is exact HTTP 500 JSON {\"code\":\"INTERNAL_ERROR\",\"detail\":\"Internal server error.\"}."
+        - "Tests mock provider, pool, repository, and background calls and cause no live external side effect."
+        - "Tests prove status is not completed before persistence succeeds, database failures set failed, no subject/body or exception details appear on failed status, and live infrastructure remains opt-in."
+      test_scenarios:
+        - name: endpoint status contract suite
+          type: integration
+          expected: "Accepted, processing, completed, existing failed, unexpected lookup/system failure, and unknown/malformed job cases pass with exact response shapes."
+        - name: registry transition stores accepted processing completed and failed
+          type: unit
+          expected: "Registry transitions preserve exact allowlisted fields and failed has no generated content."
+        - name: POST 202 and background success boundary
+          type: integration
+          expected: "POST remains exactly 202 with three fields; background success completes only after persistence."
+        - name: database failure status suite
+          type: unit
+          expected: "Confirmed commit, unknown outcome, rollback, conflict, psycopg, and unexpected failures become failed."
+        - name: no external side effects
+          type: security
+          expected: "Provider, pool, repository, and background callables are mocked and live opt-in tests remain skipped."
+        - name: service status boundary suite
+          type: unit
+          expected: "Status transitions follow workflow and persistence outcomes without retry or regeneration changes."
+        - name: status tests avoid external calls
+          type: security
+          expected: "Provider, database, and real background task callables are replaced in endpoint/service tests."
+        - name: split status service tests retain isolation
+          type: unit
+          expected: "The overlong service tests are split into named independent cases and use no shared mutable state."
+    - id: T14
+      title: Document process-local status limitations
+      description: Update README and relevant module comments to document the GET route, processing/completed/failed shapes, correlation-only job_id, and that registry state is lost on restart and not shared across workers. Preserve existing DDL and idempotency warnings.
+      depends_on: [T11]
+      status: done
+      files:
+        - path: README.md
+          action: edit
+          purpose: Document polling behavior, limits, and no-migration/no-durable-store boundaries.
+      acceptance_criteria:
+        - "README documents GET /api/v1/templates/generate/{job_id} and exact processing/completed fields."
+        - "README states process restart and multiple-worker boundaries clearly and does not claim durable or distributed status."
+        - "README preserves the no-migration, no-idempotency, no-queue, and job_id correlation-only statements."
+      test_scenarios:
+        - name: runtime limitations are documented
+          type: unit
+          expected: "Documentation names process-local loss, worker separation, and absence of durable state."
