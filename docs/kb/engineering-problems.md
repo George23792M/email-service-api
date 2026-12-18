@@ -67,47 +67,116 @@
   - Unknown commit outcomes are neither retried nor rolled back automatically.
 - Known gaps: Live table metadata and live provider/database behavior remain opt-in.
 
-## EP-005 — Candidate: job-status lookup and idempotency
-- Rule ID: no MCP finding; direct request-context verification
+## EP-005 — Verified: process-local job-status lookup
+- Rule ID: no MCP finding; direct source verification
 - Matched keywords: `job_id`, `status`, `background`, `asynchronous`, `idempotency`
-- Verification status: **candidate**
-- Description: The POST endpoint creates a UUID and schedules a process-local background task, but source provides no status store or GET route keyed by `job_id`.
-- Why it matters: A client cannot reliably observe processing/completion, restart behavior can lose status, and duplicate POSTs are not explicitly prevented or deduplicated.
+- Verification status: **verified**
+- Description: The POST endpoint creates a UUID and schedules a process-local background task; an in-memory bounded status registry and GET lookup route expose processing, completed, and failed snapshots.
+- Why it matters: Status is observable within one process, but it is restart-limited, not durable, and the POST has no idempotency mechanism.
 - Supporting source files and symbols:
   - `app/api/v1/endpoints/templates.py:generate_template`
-  - `app/services/template_generation.py:execute_template_job`
-  - `app/schemas/template_generation.py:TemplateGenerateResponse`
+  - `app/api/v1/endpoints/templates.py:get_template_generation_status`
+  - `app/services/job_status_registry.py:JobStatusRegistry`
+  - `app/services/template_generation.py:TemplateGenerationService.execute_template_job`
 - Engineering observations:
-  - The POST 202 contract contains `job_id`, `template_name`, and `status="accepted"` only.
-  - No `GET /api/v1/templates/...` route or status response model exists.
-  - No in-memory dictionary, database job table, queue, cache, or idempotency key handling exists in source.
+  - The registry is thread-safe and process-local, and successful completion stores only subject/body.
+  - Failure snapshots contain template name and status only.
+  - No idempotency key or durable status store exists.
 - Known gaps:
-  - Processing and completion status semantics are not defined in an implementation store.
-  - Successful response fields `subject` and `body` are not exposed through a job lookup.
-  - Migration and durable queue scope remain excluded.
+  - Status is lost across process restart and is not shared across workers.
+  - Duplicate POST requests can create duplicate jobs.
 
-  ## EP-006 — Candidate: external provider and database failure propagation
-  - Rule ID: `dependency_reliability`
-  - Matched keywords: `provider failure`
-  - Verification status: **candidate**
-  - Description: Template execution depends on an OpenAI provider and PostgreSQL, and provider or database failures can leave an accepted background job in an unknown terminal state unless the status lifecycle handles every mapped and unexpected outcome.
-  - Why it matters: A status-polling feature must distinguish successful persistence from provider, commit, rollback, conflict, and unexpected database failures while avoiding raw exception details in logs or responses.
-  - Supporting source files and symbols:
-    - `app/services/template_generation.py:execute_template_job`
-    - `app/services/template_generation.py:TemplateGenerationService.execute_template_job`
-    - `app/services/template_generation.py:TemplateGenerationService._persist_with_confirmed_commit_retries`
-    - `app/core/exceptions.py:EmailTemplateError`
-    - `app/api/v1/endpoints/templates.py:generate_template`
-  - Engineering observations:
-    - The existing service has provider workflow and commit/rollback paths but no status transition or exception classification at the accepted-job boundary.
-    - Existing custom exceptions already provide stable client mappings, but background failures must be converted to the separate process-local `failed` status.
-  - Known gaps:
-    - Supporting project evidence for the exact status failure mapping is present in source and the approved plan.
-    - External live provider/database behavior remains opt-in and unavailable without credentials.
-    - The MCP finding is not evidence of a durable reliability mechanism; process-local state remains restart-limited.
+## EP-006 — Verified: external provider and database failure propagation
+- Rule ID: no MCP finding; direct source verification
+- Matched keywords: `provider failure`, `background`, `retry`, `rollback`
+- Verification status: **verified**
+- Description: Template execution depends on an OpenAI provider and PostgreSQL. The service marks jobs failed on workflow or persistence exceptions and re-raises, while persistence paths classify commit, rollback, conflict, and unknown outcomes.
+- Why it matters: Status and exception behavior are split across a process-local registry and a background task boundary; re-raising after the 202 response can produce ASGI task logging instead of an HTTP 422.
+- Supporting source files and symbols:
+  - `app/services/template_generation.py:TemplateGenerationService.execute_template_job`
+  - `app/services/template_generation.py:TemplateGenerationService._persist_with_confirmed_commit_retries`
+  - `app/services/job_status_registry.py:JobStatusRegistry.mark_failed`
+  - `app/core/exceptions.py:register_exception_handlers`
+- Engineering observations:
+  - `TemplateGenerationService.execute_template_job` marks failed and re-raises.
+  - The outer `execute_template_job` wrapper absorbs the exception after best-effort status reconciliation.
+  - Inner and outer failure logs are fixed-field `logger.error` records and emit no exception traceback or category.
+  - FastAPI exception handlers are request-scope handlers and do not convert a background task into the POST response.
+  - Live provider/database behavior remains opt-in and unavailable without credentials.
+- Known gaps:
+  - Fixed failure-category mapping and an outer `logger.exception` traceback are not implemented.
+  - MCP found no new candidate finding for this refreshed context.
+
+## EP-008 — Verified: prompt context and background-task regression gaps
+- Rule ID: no MCP finding; direct source verification
+- Matched keywords: `prompt`, `structured output`, `background`, `exception`, `status`
+- Verification status: **verified**
+- Description: Prompt-context changes are present in the working tree: agents format complete prompts and `_invoke_attempt` sends prompt text to `ainvoke`. The separate traceback/category plan is not implemented. The background wrapper now absorbs exceptions after failed-status reconciliation.
+- Why it matters: The prompt omission prevents complete state and approved resources from reaching provider calls. Re-raising after 202 starts an ASGI post-response exception path rather than a normal HTTP error response.
+- Supporting source files and symbols:
+  - `app/ai/agents.py:generate_template`
+  - `app/ai/agents.py:critique_template`
+  - `app/ai/agents.py:refine_template`
+  - `app/ai/agents.py:_invoke_attempt`
+  - `app/ai/prompts/template_generation.py`
+  - `app/ai/resources/loader.py:load_ai_resource`
+  - `app/services/template_generation.py:execute_template_job`
+  - `app/services/template_generation.py:TemplateGenerationService.execute_template_job`
+- Engineering observations:
+  - Prompt constants and resource loading are imported and used by the working-tree agents.
+  - Tests assert complete prompt text and generator/critic/refiner context reach `ainvoke`.
+  - Service tests cover outer wrapper absorption and failed snapshots but do not assert traceback or category behavior.
+- Known gaps:
+  - The traceback/category plan needs dedicated implementation and regression tests.
+  - Live provider behavior remains opt-in and was not reproduced.
+
+## EP-007 — Verified: refinement exhaustion and prompt-context implementation
+- Rule ID: direct running-log diagnosis
+- Matched keywords: `RefinementExhaustedError`, `critic`, `refiner`, `prompt`, `background`
+- Verification status: **verified**
+- Description: With `MAX_REFINEMENT_COUNT=3`, the workflow can issue one generation, one initial critic, three refinement calls, and three repeated critic calls (eight provider calls), then route to `_exhausted` when the critic remains FAIL.
+- Why it matters: A prior prompt omission could repeatedly give the critic incomplete context. Working-tree changes now format and send complete prompt context, with tests covering the boundary.
+- Supporting source files and symbols:
+  - `app/ai/workflow.py:_second_critic_route`
+  - `app/ai/workflow.py:_exhausted`
+  - `app/ai/agents.py:_invoke_attempt`
+  - `app/ai/agents.py:generate_template`
+  - `app/ai/agents.py:critique_template`
+  - `app/ai/agents.py:refine_template`
+  - `app/ai/prompts/template_generation.py`
+- Engineering observations:
+  - All eight 200 responses are provider-level success; each returned a structured model or Pydantic-valid result, not HTTP/provider failure.
+  - The repeated FAIL result causes the route to increment refinements and exhaust.
+  - `_invoke_attempt` now sends the supplied formatted prompt text, including template name/placeholders or generated/critic context as applicable.
+- Known gaps:
+  - Live provider output and logs were not available for reproducing which structured Critic value was returned.
+
+## EP-009 — Verified: background traceback and fixed-category implementation gap
+- Rule ID: no MCP finding; direct source verification
+- Matched keywords: `traceback`, `exception`, `logging`, `failure_category`, `background`, `status`
+- Verification status: **verified**
+- Description: Template-generation background failures are absorbed and status reconciliation is best-effort, but server-side traceback detail and fixed failure categories are not implemented. Inner `_log_job_failed` and outer wrapper logs emit fixed logger messages without exception context.
+- Why it matters: Server diagnosis needs one complete traceback in the active outer exception handler, while fixed category fields and HTTP/status schemas must remain allowlisted and client-safe.
+- Supporting source files and symbols:
+  - `app/services/template_generation.py:TemplateGenerationService._log_job_failed`
+  - `app/services/template_generation.py:execute_template_job`
+  - `app/core/exceptions.py` custom exception classes
+  - `app/core/logging.py:ALLOWED_LOG_FIELDS`
+  - `app/services/job_status_registry.py:JobStatusRegistry.mark_failed`
+  - `tests/test_template_service.py:test_outer_background_wrapper_absorbs_refinement_exhaustion`
+  - `tests/test_template_service.py:test_outer_background_wrapper_absorbs_persistence_failure`
+- Engineering observations:
+  - The outer wrapper catches `Exception`, reconciles status, and calls `logger.error`, so no traceback is emitted.
+  - `failure_category` is absent from `ALLOWED_LOG_FIELDS`.
+  - Failed status snapshots contain only `template_name` and `status`.
+  - The 202 and failed-GET response schemas contain no category or exception fields.
+- Known gaps:
+  - The implementation plan has no mapper or dedicated traceback/category tests yet.
+  - The full suite passes with 81 tests, but the 3 live opt-in PostgreSQL/OpenAI/table tests are skipped.
+  - Design Intelligence returned 0 candidate findings.
 
 ## Analysis status
-  The Design Intelligence service was available and returned one candidate finding, `dependency_reliability`; EP-006 records that finding without promoting it to a verified architectural concern. Existing health/database findings were revalidated against implemented source and tests. EP-004 and EP-005 are direct request-context observations, not promoted MCP findings.
+  The Design Intelligence service was available for this refresh and returned 0 candidate findings. EP-004 through EP-009 are direct source and test observations, not MCP findings. Existing health/database findings were revalidated against implemented source and tests.
 
-Sources: pyproject.toml, app/main.py, app/core/config.py, app/database/pool.py, app/api/v1/endpoints/health.py, app/api/v1/endpoints/templates.py, app/services/template_generation.py, app/schemas/template_generation.py, tests/test_database_pool.py, tests/test_health.py, tests/test_template_generation_api.py, .env.example
-Verified: 2026-12-17
+Sources: pyproject.toml, app/main.py, app/core/config.py, app/database/pool.py, app/api/v1/endpoints/health.py, app/api/v1/endpoints/templates.py, app/ai/agents.py, app/ai/prompts/template_generation.py, app/ai/resources/loader.py, app/services/template_generation.py, app/schemas/template_generation.py, tests/test_database_pool.py, tests/test_health.py, tests/test_template_generation_api.py, tests/test_template_workflow.py, tests/test_template_service.py, .env.example
+Verified: 2026-12-18

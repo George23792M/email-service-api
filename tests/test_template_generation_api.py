@@ -58,6 +58,9 @@ def test_valid_request_returns_exact_202_shape(
     assert set(response.json()) == {"job_id", "template_name", "status"}
     assert response.json()["template_name"] == template_name
     assert response.json()["status"] == "accepted"
+    assert "failure_category" not in response.text
+    assert "Traceback" not in response.text
+    assert "Exception" not in response.text
 
 
 @pytest.mark.parametrize(
@@ -215,6 +218,8 @@ def test_existing_failed_status_exposes_no_failure_or_generated_content() -> Non
     assert "subject" not in response.text
     assert "body" not in response.text
     assert "secret" not in response.text
+    assert "failure_category" not in response.text
+    assert "Traceback" not in response.text
 
 
 @pytest.mark.parametrize("job_id", ["not-a-uuid", str(uuid4())])

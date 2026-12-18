@@ -13,6 +13,12 @@ from openai import (
 )
 from pydantic import BaseModel, Field, ValidationError
 
+from app.ai.prompts.template_generation import (
+    CRITIC_PROMPT,
+    GENERATOR_PROMPT,
+    REFINER_PROMPT,
+)
+from app.ai.resources.loader import load_ai_resource
 from app.core.config import Settings
 from app.core.exceptions import AIProviderPermanentError, AIProviderTransientError
 
@@ -48,7 +54,10 @@ async def generate_template(
 ) -> dict[str, object]:
     """Generate structured template content."""
     provider = build_provider(config)
-    result = await _invoke_structured(provider, GeneratedTemplate, "generation", config)
+    prompt = _format_generator_prompt(state)
+    result = await _invoke_structured(
+        provider, GeneratedTemplate, "generation", prompt, config
+    )
     return {
         "subject": result.subject,
         "body_html": result.body_html,
@@ -62,7 +71,10 @@ async def critique_template(
 ) -> dict[str, object]:
     """Critique generated content with a structured provider call."""
     provider = build_provider(config)
-    result = await _invoke_structured(provider, CriticResult, "critique", config)
+    prompt = _format_critic_prompt(state)
+    result = await _invoke_structured(
+        provider, CriticResult, "critique", prompt, config
+    )
     status = "PASS" if result.status.upper() == "PASS" else "FAIL"
     return {"critic_status": status, "critic_feedback": result.feedback}
 
@@ -73,7 +85,10 @@ async def refine_template(
 ) -> dict[str, object]:
     """Refine content once and increment the configured refinement count."""
     provider = build_provider(config)
-    result = await _invoke_structured(provider, GeneratedTemplate, "refinement", config)
+    prompt = _format_refiner_prompt(state)
+    result = await _invoke_structured(
+        provider, GeneratedTemplate, "refinement", prompt, config
+    )
     count_value = state.get("refinement_count", 0)
     count = (count_value if isinstance(count_value, int) else 0) + 1
     return {
@@ -84,14 +99,68 @@ async def refine_template(
     }
 
 
+def _format_generator_prompt(state: dict[str, object]) -> str:
+    """Format approved resources and requested generator context."""
+    template_name = str(state.get("template_name", ""))
+    placeholders = state.get("placeholders", [])
+    return GENERATOR_PROMPT.format(
+        template_name=template_name,
+        placeholders=_format_placeholders(placeholders),
+        brand_guidelines=load_ai_resource("brand_guidelines.md"),
+        template_requirements=_load_template_requirements(template_name),
+        product_information=load_ai_resource("product_information.md"),
+    )
+
+
+def _format_critic_prompt(state: dict[str, object]) -> str:
+    """Format current generated content and requested metadata."""
+    return CRITIC_PROMPT.format(
+        template_name=str(state.get("template_name", "")),
+        placeholders=_format_placeholders(state.get("placeholders", [])),
+        generated_placeholders=_format_placeholders(
+            state.get("generated_placeholders", [])
+        ),
+        subject=str(state.get("subject", "")),
+        body_html=str(state.get("body_html", "")),
+    )
+
+
+def _format_refiner_prompt(state: dict[str, object]) -> str:
+    """Format current content and critic feedback for refinement."""
+    return REFINER_PROMPT.format(
+        template_name=str(state.get("template_name", "")),
+        subject=str(state.get("subject", "")),
+        body_html=str(state.get("body_html", "")),
+        placeholders=_format_placeholders(state.get("placeholders", [])),
+        critic_feedback=str(state.get("critic_feedback", "")),
+    )
+
+
+def _format_placeholders(value: object) -> str:
+    """Render a placeholder list in stable comma-separated form."""
+    if not isinstance(value, list):
+        return ""
+    return ", ".join(str(item) for item in value)
+
+
+def _load_template_requirements(template_name: str) -> str:
+    """Load the approved requirements resource for one template type."""
+    resource_names = {
+        "SUBSCRIPTION_EMAIL": "subscription_email_requirements.md",
+        "UNSUBSCRIPTION_EMAIL": "unsubscription_email_requirements.md",
+    }
+    return load_ai_resource(resource_names.get(template_name, ""))
+
+
 async def _invoke_attempt[ModelT: BaseModel](
     provider: BaseChatModel,
     output_type: type[ModelT],
     stage: str,
+    prompt: str,
 ) -> ModelT:
     """Invoke one structured provider attempt and validate its result."""
     model = provider.with_structured_output(output_type)
-    result = await model.ainvoke(stage)
+    result = await model.ainvoke(prompt)
     if isinstance(result, dict):
         return output_type.model_validate(result)
     return cast(ModelT, result)
@@ -101,6 +170,7 @@ async def _invoke_structured[ModelT: BaseModel](
     provider: BaseChatModel,
     output_type: type[ModelT],
     stage: str,
+    prompt: str,
     config: Settings,
 ) -> ModelT:
     """Invoke a structured provider call with a permanent/transient boundary."""
@@ -110,7 +180,7 @@ async def _invoke_structured[ModelT: BaseModel](
             extra={"stage": stage, "attempt_number": attempt_number},
         )
         try:
-            return await _invoke_attempt(provider, output_type, stage)
+            return await _invoke_attempt(provider, output_type, stage, prompt)
         except AIProviderPermanentError:
             raise
         except ValidationError as error:

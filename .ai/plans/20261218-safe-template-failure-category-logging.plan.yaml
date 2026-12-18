@@ -1,0 +1,184 @@
+plan:
+  id: 20261218-safe-template-failure-category-logging
+  title: Add background traceback and safe template failure logging
+  goal: Print complete server-side traceback detail for failures that escape background template generation while retaining fixed safe categories, client-safe 202 and GET behavior, retry boundaries, and no duplicate traceback logs.
+  created: 2026-12-18
+  status: tested
+  context:
+    language: python
+    frameworks: [fastapi, langgraph, langchain, openai]
+    standards: [python, fastapi]
+    build_command: "uv sync"
+    test_command: "uv run pytest"
+    conventions: ["source code under app/", "tests under tests/", "Pydantic settings and custom exceptions under app/core/", "fixed structured logs use allowlisted extra fields", "process-local status snapshots exclude failure details"]
+  assumptions:
+    - "requirements.txt already exists and is generated from pyproject.toml, so no requirements.txt creation is needed."
+    - "The process-local status registry remains process-local and bounded; this change does not add durable status or migrations."
+    - "Live provider and database behavior remains opt-in and unavailable unless operator credentials are supplied."
+  risks:
+    - "A logger call after a nested exception catch may lose the original exception context and omit the intended traceback."
+    - "A second inner traceback plus an outer traceback may duplicate server output and hinder diagnosis."
+    - "Formatter or test changes could accidentally include subject, body, SQL, or secret fields beyond the allowlist."
+  tasks:
+    - id: T1
+      title: Add fixed failure category mapping
+      description: In app/core/exceptions.py, add a small exception-to-category mapper and fixed constants for provider, validation, refinement, conflict, rollback, commit, and unexpected failures. In app/core/logging.py, add failure_category to the allowlist and preserve the existing fixed formatter.
+      depends_on: []
+      status: done
+      files:
+        - path: app/core/exceptions.py
+          action: edit
+          purpose: Centralize fixed custom-exception category mapping with an unexpected fallback.
+          symbols: [categorize_template_failure]
+        - path: app/core/logging.py
+          action: edit
+          purpose: Permit only the fixed failure_category structured field.
+          symbols: [ALLOWED_LOG_FIELDS, configure_logging]
+      acceptance_criteria:
+        - "Known custom exception types map deterministically to fixed category constants and unknown exceptions map to UNEXPECTED_INTERNAL_ERROR."
+        - "ALLOWED_LOG_FIELDS permits failure_category and no subject, body, SQL, exception text, or secret field."
+        - "No HTTP exception message or generated content is incorporated into category mapping."
+      security_notes:
+        - "A09: emit fixed allowlisted categories only; exception text and generated provider/database content remain server traceback data, not manually logged payload fields."
+      test_scenarios:
+        - name: category mapper covers custom classes
+          type: unit
+          expected: "Provider, validation, refinement, conflict, rollback, and commit exceptions return their fixed categories."
+        - name: unknown exception uses safe fallback
+          type: unit
+          expected: "RuntimeError and other raw exceptions map only to UNEXPECTED_INTERNAL_ERROR."
+        - name: allowlist rejects payload and traceback fields
+          type: security
+          expected: "The formatter allowlist contains failure_category but excludes subject, body, SQL, secret, and exception fields."
+
+    - id: T2
+      title: Log one outer traceback for background failures
+      description: Update execute_template_job in app/services/template_generation.py so it remains inside an active except Exception handler and calls logger.exception once after mark_failed reconciliation. Keep the inner service catch category-only by using logger.error with failure_category and no exc_info or traceback.
+      depends_on: [T1]
+      status: done
+      files:
+        - path: app/services/template_generation.py
+          action: edit
+          purpose: Add category-safe inner logging and one detailed outer traceback in the terminal BackgroundTasks catch.
+          symbols: [TemplateGenerationService._log_job_failed, execute_template_job]
+      acceptance_criteria:
+        - "The outer catch calls logger.exception in the active Exception handler and emits exception class, message, and full traceback naturally."
+        - "The inner _log_job_failed call uses logger.error with fixed failure_category and exc_info remains disabled."
+        - "Outer status reconciliation remains best-effort and the wrapper absorbs the exception so it never escapes or changes the already-issued 202."
+        - "No subject, body, placeholder, SQL, credential, or manually serialized error payload is added to logger extra fields."
+      security_notes:
+        - "A09: logger.exception is approved server-side traceback detail; Python exception chains may naturally contain provider/database text, but source must not manually log error text or payload fields."
+      test_scenarios:
+        - name: sentinel outer traceback is detailed
+          type: security
+          expected: "Caplog text contains Traceback (most recent call last), RuntimeError, and the sentinel message."
+        - name: inner failure log has no traceback
+          type: unit
+          expected: "The inner category record has exc_info=None and no duplicate traceback record."
+        - name: wrapper absorbs outer exception
+          type: integration
+          expected: "The registry becomes failed and execute_template_job returns normally."
+        - name: focused outer catch emits one exception record
+          type: security
+          expected: "tests/test_template_logging.py observes exactly one outer logger.exception record with exc_info enabled."
+
+    - id: T3
+      title: Preserve strict status and HTTP contracts
+      description: Verify app/api/v1/endpoints/templates.py, app/services/job_status_registry.py, app/schemas/template_generation.py, and app/core/exceptions.py do not copy failure text or traceback into 202 responses, status snapshots, or failed GET responses.
+      depends_on: [T2]
+      status: done
+      files:
+        - path: app/api/v1/endpoints/templates.py
+          action: edit
+          purpose: Keep status lookup and POST behavior client-safe while adding no traceback fields.
+          symbols: [generate_template, get_template_generation_status]
+        - path: app/services/job_status_registry.py
+          action: edit
+          purpose: Preserve allowlisted failed snapshots with only template_name and status.
+          symbols: [JobStatusRegistry.mark_failed, JobStatusRegistry.lookup]
+        - path: app/schemas/template_generation.py
+          action: edit
+          purpose: Preserve strict 202 and processing/completed/failed response schemas.
+          symbols: [TemplateGenerateResponse, TemplateStatusFailedResponse]
+        - path: app/core/exceptions.py
+          action: edit
+          purpose: Preserve generic stable HTTP exception handlers without background traceback exposure.
+          symbols: [register_exception_handlers, _error_response]
+      acceptance_criteria:
+        - "POST remains HTTP 202 with exactly job_id, template_name, and status."
+        - "Failed GET remains exactly template_name and status=failed; status snapshots contain no category or exception fields."
+        - "No traceback or exception text is reachable in HTTP 202 or failed GET response bodies."
+      security_notes:
+        - "A07/A09: retain generic stable HTTP error codes and strict schemas; detailed traceback remains server logs only."
+      test_scenarios:
+        - name: 202 response stays exact
+          type: integration
+          expected: "A valid POST returns 202 and only the three approved response keys."
+        - name: failed GET stays strict
+          type: integration
+          expected: "Failed polling returns exactly template_name and status=failed with no traceback or category."
+        - name: strict HTTP bodies reject leakage tokens
+          type: security
+          expected: "202 and failed GET text contain no failure_category, traceback, exception text, subject, or body fields."
+
+    - id: T4
+      title: Expand traceback and non-disclosure tests
+      description: Update tests/test_template_service.py and tests/test_template_generation_api.py and create tests/test_template_logging.py for category mapping and traceback behavior. Update tests/test_template_workflow.py only where sentinel provider or validation exceptions affect workflow coverage. Do not call real providers or database operations.
+      depends_on: [T1, T2, T3]
+      status: done
+      files:
+        - path: tests/test_template_service.py
+          action: edit
+          purpose: Verify inner category-only logging and outer sentinel traceback logging.
+        - path: tests/test_template_generation_api.py
+          action: edit
+          purpose: Assert strict 202 and failed GET output remain free of traceback and category fields.
+        - path: tests/test_template_logging.py
+          action: create
+          purpose: Add focused mapper, formatter, and LogRecord traceback tests.
+        - path: tests/test_template_workflow.py
+          action: edit
+          purpose: Add non-disclosure and category assertions around validation and provider/critic sentinel failures.
+      acceptance_criteria:
+        - "A sentinel RuntimeError test proves caplog contains Traceback (most recent call last), the RuntimeError class, and the sentinel message only as server traceback detail."
+        - "Failed status snapshots and HTTP response bodies contain neither traceback text nor failure_category."
+        - "Captured logs contain no generated subject, body, SQL, secrets, or manually interpolated provider/database payloads."
+        - "Retry attempts and already-issued 202 behavior remain unchanged."
+      security_notes:
+        - "A09: use explicit sentinel subjects, bodies, SQL, provider text, database text, and secret values as negative assertions, not real credentials."
+      test_scenarios:
+        - name: outer sentinel traceback
+          type: security
+          expected: "One outer exception record contains the traceback header, RuntimeError, and sentinel message."
+        - name: strict status no leakage
+          type: integration
+          expected: "Failed GET and snapshots expose only template_name and status; both contain no traceback."
+        - name: category suite passes
+          type: unit
+          expected: "uv run pytest tests/test_template_service.py tests/test_template_workflow.py tests/test_template_generation_api.py tests/test_template_logging.py -v passes."
+        - name: full suite passes
+          type: integration
+          expected: "uv run pytest -v passes with live provider/database tests skipped unless opt-in."
+
+    - id: T5
+      title: Reconcile logging documentation
+      description: Update README.md and .env.example only where operator-visible logging behavior needs clarification. State that LOG_LEVEL controls server logs, provider/database exception messages and traceback chains may appear server-side, and secrets, subject, body, SQL, and status details are not written manually or exposed through HTTP.
+      depends_on: [T1, T2]
+      status: done
+      files:
+        - path: README.md
+          action: edit
+          purpose: Document server-only traceback detail and client-safe status behavior.
+        - path: .env.example
+          action: edit
+          purpose: Clarify LOG_LEVEL without introducing values or secret defaults.
+      acceptance_criteria:
+        - "Documentation distinguishes detailed server traceback logs from strict client responses."
+        - "Documentation does not list real secrets or add credentials to source or examples."
+        - "No documentation claim states that subject, body, or SQL is manually logged."
+      security_notes:
+        - "A09: document variable names and data-handling boundaries without sample secrets or provider/database payloads."
+      test_scenarios:
+        - name: docs contain no secrets
+          type: security
+          expected: "Review finds only placeholder names and no real credentials or generated content."

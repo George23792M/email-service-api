@@ -67,6 +67,53 @@ class TemplateJobNotFoundError(EmailTemplateError):
     """Template generation job lookup did not find a known job."""
 
 
+PROVIDER_FAILURE = "provider_failure"
+VALIDATION_FAILURE = "validation_failure"
+REFINEMENT_FAILURE = "refinement_failure"
+CONFLICT_FAILURE = "conflict_failure"
+ROLLBACK_FAILURE = "rollback_failure"
+COMMIT_FAILURE = "commit_failure"
+UNEXPECTED_INTERNAL_ERROR = "unexpected_internal_error"
+
+
+AI_PROVIDER_FAILURE = PROVIDER_FAILURE
+TEMPLATE_VALIDATION_FAILURE = VALIDATION_FAILURE
+TEMPLATE_REFINEMENT_FAILURE = REFINEMENT_FAILURE
+TEMPLATE_CONFLICT_FAILURE = CONFLICT_FAILURE
+TEMPLATE_ROLLBACK_FAILURE = ROLLBACK_FAILURE
+TEMPLATE_COMMIT_FAILURE = COMMIT_FAILURE
+PROVIDER_FAILURE_CATEGORY = PROVIDER_FAILURE
+VALIDATION_FAILURE_CATEGORY = VALIDATION_FAILURE
+REFINEMENT_FAILURE_CATEGORY = REFINEMENT_FAILURE
+CONFLICT_FAILURE_CATEGORY = CONFLICT_FAILURE
+ROLLBACK_FAILURE_CATEGORY = ROLLBACK_FAILURE
+COMMIT_FAILURE_CATEGORY = COMMIT_FAILURE
+UNEXPECTED_INTERNAL_ERROR_CATEGORY = UNEXPECTED_INTERNAL_ERROR
+
+
+def categorize_template_failure(error: BaseException) -> str:
+    """Map exceptions to fixed, allowlisted template failure categories."""
+    if isinstance(error, (AIProviderTransientError, AIProviderPermanentError)):
+        return PROVIDER_FAILURE
+    if isinstance(error, TemplateValidationError):
+        return VALIDATION_FAILURE
+    if isinstance(error, RefinementExhaustedError):
+        return REFINEMENT_FAILURE
+    if isinstance(error, (DatabaseConflictError, PermanentConflictOrActivationError)):
+        return CONFLICT_FAILURE
+    if isinstance(error, TransactionRollbackError):
+        return ROLLBACK_FAILURE
+    if isinstance(
+        error,
+        (
+            CommitConfirmedFailureError,
+            UnknownCommitOutcomeError,
+        ),
+    ):
+        return COMMIT_FAILURE
+    return UNEXPECTED_INTERNAL_ERROR
+
+
 def _error_response(code: str, detail: str, status_code: int) -> JSONResponse:
     """Build a generic client-safe error response."""
     return JSONResponse(

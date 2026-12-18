@@ -50,6 +50,14 @@ or durable job tracking. `job_id` is correlation-only and does not provide
 duplicate prevention across separate requests. The existing table contract has
 no idempotency column.
 
+POST `202 Accepted` means only that a valid request was accepted and scheduled;
+it does not mean provider connectivity or generation succeeded. An HTTP 200
+response from the OpenAI provider is connectivity success only. Use job status
+polling for the actual workflow result. Workflow, validation, refinement
+exhaustion, and persistence failures mark the process-local job as `failed`
+and are contained by the background-task boundary; they do not re-enter or
+replace the already-issued HTTP 202 response.
+
 Use `GET /api/v1/templates/generate/{job_id}` to poll a job created on this
 process. Processing returns exactly `template_name` and `status="processing"`.
 Completed returns exactly `template_name`, `status="completed"`, `subject`, and
@@ -82,6 +90,12 @@ resubmitted.
 
 `OPENAI_API_KEY` is required as a Pydantic `SecretStr`; `OPENAI_MODEL` is required
 from the environment with no source default. Neither is logged or returned.
-`LOG_LEVEL` configures project logging. Template and transaction logs use fixed
-messages and allowlisted trace fields. Clients receive generic stable error codes
-rather than raw provider, SQL, credential, or database details.
+`LOG_LEVEL` controls server-side project logging. Template and transaction logs
+use fixed messages and allowlisted structured fields. Background template
+failures print a complete Python traceback on the server once, including exception
+type and message; provider/database exception chains may naturally contain
+provider or database text. Subject, body, placeholders, SQL text, credentials,
+secrets, and raw provider or database payload fields are never written manually
+to logs or status snapshots. Clients receive generic stable error codes and strict
+`202 Accepted`/polling response shapes rather than server traceback or failure
+details.

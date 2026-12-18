@@ -1,11 +1,11 @@
-## INC-0001 | 2026-12-15 | PostgreSQL pool KB initially missing and stale
+## INC-0001 | 2026-12-15 | Repository KB initially missing and stale
 - Agent / phase: project-analyzer / initial KB refresh
 - Category: kb
-- Symptom: The initial absolute-repository KB was missing concrete project index and implementation state, so refresh had to establish repository identity, HEAD, git status, source layout, and dependency state before planning. The health run repeated stale-KB risk when implementation state had changed before the initial KB refresh.
-- Root cause: KB refresh relied on an assumed baseline instead of comparing current absolute-repository identity, HEAD, working-tree changes, and implementation files; 5-why chain ended at missing mandatory reconciliation of changed source and stale KB.
-- Resolution: Repository HEAD, status, source inventory, Pydantic settings, env template, dependencies, and lockfile were scanned; current KB entries were refreshed and health.py/main.py/test_health.py implementation state was distinguished from older assumptions.
+- Symptom: The initial absolute-repository KB was missing concrete project index and implementation state, so refresh had to establish repository identity, HEAD, git status, source layout, and dependency state before planning. The health run repeated stale-KB risk when implementation state had changed before the initial KB refresh. On 2026-12-18, Project Analyzer initially reported an observed runtime mismatch and later reconciliation confirmed the current repository state; the 20261218 refresh completed after the discrepancy was resolved.
+- Root cause: KB refresh relied on an assumed baseline instead of comparing current absolute-repository identity, HEAD, working-tree changes, and implementation files; 5-why chain ended at missing mandatory reconciliation of changed source and stale KB before reporting planning context.
+- Resolution: Repository HEAD, status, source inventory, Pydantic settings, env template, dependencies, and lockfile were scanned; current KB entries were refreshed and health.py/main.py/test_health.py implementation state was distinguished from older assumptions. On 2026-12-18, the stale/runtime mismatch was reconciled and refreshed KB files were written for the template workflow changes.
 - Prevention: L-001
-- Recurrence: 2 (2026-12-15)
+- Recurrence: 3 (2026-12-15, 2026-12-18)
 - Status: mitigated
 
 ## INC-0002 | 2026-12-15 | T5 test ownership blocked implementer
@@ -31,11 +31,11 @@
 ## INC-0004 | 2026-12-15 | Live lifecycle test exceeded 30 lines
 - Agent / phase: refactorer / test refactor
 - Category: refactoring
-- Symptom: test_live_postgresql_lifespan_select_one was 47 lines, exceeding the project's over-30-line function concern. The 20261217 run separately found app/ai/agents.py::_invoke_structured at 31 lines.
+- Symptom: test_live_postgresql_lifespan_select_one was 47 lines, exceeding the project's over-30-line function concern. The 20261217 run separately found app/ai/agents.py::_invoke_structured at 31 lines. The 20261218 traceback run found test_outer_wrapper_logs_one_detailed_traceback at 41 lines.
 - Root cause: Changed functions/tests combined multiple responsibilities and the pre-completion review did not enforce the project's 30-line limit before refactor review.
-- Resolution: The implementer split the test and supporting behavior into helper functions, and extracted _invoke_attempt so _invoke_structured became 27 lines and final recheck found 66 changed application functions with no violations.
+- Resolution: The implementer split the test and supporting behavior into helper functions, extracted _invoke_attempt so _invoke_structured became 27 lines, and split test_outer_wrapper_logs_one_detailed_traceback to a maximum of 24 lines. Final recheck found 0 function-length violations.
 - Prevention: L-004
-- Recurrence: 3 (2026-12-15, 2026-12-17)
+- Recurrence: 4 (2026-12-15, 2026-12-17, 2026-12-18)
 - Status: mitigated
 
 ## INC-0006 | 2026-12-15 | uv-managed .venv Python module command was invoked incorrectly
@@ -58,14 +58,14 @@
 - Recurrence: 1 (2026-12-15)
 - Status: mitigated
 
-## INC-0005 | 2026-12-15 | Live PostgreSQL startup validation blocked
+## INC-0005 | 2026-12-15 | Live external-service validation blocked
 - Agent / phase: tester / live integration verification
 - Category: tooling
-- Symptom: Live startup/SELECT 1 and live lifespan tests could not execute because PostgreSQL credentials and a reachable instance were unavailable; later runs again found opt-in PostgreSQL/OpenAI verification unprovisioned, including this 20261217 status-polling run.
+- Symptom: Live startup/SELECT 1 and live lifespan tests could not execute because PostgreSQL credentials and a reachable instance were unavailable; later runs again found opt-in PostgreSQL/OpenAI verification unprovisioned, including 20261217 status-polling and 20261218 template workflow runs.
 - Root cause: The run environment was unprovisioned and the plan could not supply credentials; the process relied on explicit opt-in instead of assuming live-service availability.
-- Resolution: Live verification remains gated by LIVE_POSTGRES_TEST=1 and LIVE_OPENAI_TEST=1 plus complete non-placeholder settings. Final evidence distinguished 60 passes and 3 skips; no live PostgreSQL/PostgreSQL contract/OpenAI success was claimed.
+- Resolution: Live verification remains gated by LIVE_POSTGRES_TEST=1 and LIVE_OPENAI_TEST=1 plus complete non-placeholder settings. Final evidence distinguished passing unit/full suites and skips; no live PostgreSQL/PostgreSQL contract/OpenAI success was claimed.
 - Prevention: L-005
-- Recurrence: 5 (2026-12-15, 2026-12-17)
+- Recurrence: 6 (2026-12-15, 2026-12-17, 2026-12-18)
 - Status: open
 
 ## INC-0008 | 2026-12-15 | Broad health-check exception handling masked unexpected errors

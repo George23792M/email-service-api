@@ -1,7 +1,7 @@
-- [L-001] agent: project-analyzer | category: kb | status: RECURRING | seen: 2
-  Rule: For every absolute-repository task, refresh/reconcile repository identity, HEAD, git status, changed files, and relevant source/dependency state before planning or implementation; never use the previous implementation as proof of current state.
+- [L-001] agent: project-analyzer | category: kb | status: RECURRING | seen: 3
+  Rule: Before and after KB refresh, run git rev-parse HEAD and git status, reconcile the KB Commit and changed-file set, and re-read the refreshed entries; never report planning context or claim a refresh while any repository identity mismatch remains unresolved.
   Why: A missing KB index hid current implementation and dependency state at the start of the run.
-  Check: Re-read the refreshed KB and verify each implementation claim against current source, HEAD, working-tree changes, and relevant tests.
+  Check: Re-read the refreshed KB and verify its Commit and implementation claims against current git rev-parse HEAD, git status, source, working-tree changes, and relevant tests.
 
 - [L-002] agent: all | category: orchestration | status: RECURRING | seen: 2
   Rule: If a task crosses the implementer/test role boundary, explicitly hand test-only work to the tester and report the task's final tested status.
@@ -13,8 +13,8 @@
   Why: Repository imports were not guaranteed from pytest's invocation context.
   Check: Collection resolves app imports without an external working-directory or global-interpreter dependency.
 
-- [L-004] agent: implementer | category: refactoring | status: RECURRING | seen: 3
-  Rule: Before completion, count every changed source function and test function; keep each at 30 lines or fewer and extract setup, execution, assertion, opt-in, environment, lifespan, and external-service steps into named helpers before refactor review.
+- [L-004] agent: implementer | category: refactoring | status: RECURRING | seen: 4
+  Rule: Before completion, count every changed source function and test function; keep each at 30 lines or fewer and extract setup, execution, assertion, opt-in, environment, lifespan, and external-service steps into named helpers before refactor review. Re-count after every split and report the longest changed function and line count.
   Why: Changed test and implementation bodies repeatedly combined distinct responsibilities and exceeded the 30-line limit.
   Check: Measure changed source and test bodies before the task is done; report zero over-30-line results or split them and re-count before refactor review.
 
@@ -28,7 +28,7 @@
   Why: The route test assumed router exposure timing that did not match FastAPI/OpenAPI behavior.
   Check: The test explicitly builds OpenAPI or app routes before checking GET /health and public security metadata.
 
-- [L-005] agent: tester | category: tooling | status: RECURRING | seen: 5
+- [L-005] agent: tester | category: tooling | status: RECURRING | seen: 6
   Rule: Live external-service tests must require explicit opt-in plus complete non-placeholder credentials; skip with the exact missing prerequisite and never claim live startup or endpoint coverage.
   Why: Operator-provided PostgreSQL credentials and instance availability could not be established in the workspace across follow-ups.
   Check: The live test identifies opt-in status and missing variables; final evidence distinguishes passes, skips, live blockers, and never claims a live result without execution.

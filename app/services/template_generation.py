@@ -14,6 +14,7 @@ from app.core.exceptions import (
     PermanentConflictOrActivationError,
     TransactionRollbackError,
     UnknownCommitOutcomeError,
+    categorize_template_failure,
 )
 from app.repositories.template_repository import TemplateRepository
 from app.schemas.template_generation import TemplateGenerateRequest
@@ -47,9 +48,13 @@ class TemplateGenerationService:
         try:
             generated = await self._run_workflow(request)
             await self._persist_generated(job_id, request, generated)
-        except Exception:
+        except Exception as error:
             job_status_registry.mark_failed(job_id, request.template_name)
-            self._log_job_failed(job_id, request.template_name)
+            self._log_job_failed(
+                job_id,
+                request.template_name,
+                error,
+            )
             raise
         job_status_registry.mark_completed(
             job_id,
@@ -107,7 +112,12 @@ class TemplateGenerationService:
             },
         )
 
-    def _log_job_failed(self, job_id: str, template_name: str) -> None:
+    def _log_job_failed(
+        self,
+        job_id: str,
+        template_name: str,
+        error: Exception | None = None,
+    ) -> None:
         """Log fixed job failure fields without exception or content details."""
         logger.error(
             "Template job failed",
@@ -115,7 +125,11 @@ class TemplateGenerationService:
                 "job_id": job_id,
                 "template_name": template_name,
                 "status_category": "failed",
+                "failure_category": categorize_template_failure(
+                    error or RuntimeError()
+                ),
             },
+            exc_info=None,
         )
 
     async def _persist_with_confirmed_commit_retries(
@@ -270,4 +284,24 @@ async def execute_template_job(
 ) -> None:
     """Execute the background job with the process settings."""
     service = TemplateGenerationService(pool, TemplateRepository(), settings)
-    await service.execute_template_job(job_id, request)
+    try:
+        await service.execute_template_job(job_id, request)
+    except Exception as error:
+        _mark_failed_best_effort(job_id, request.template_name)
+        logger.exception(
+            "Template background job stopped after failure",
+            extra={
+                "job_id": job_id,
+                "template_name": request.template_name,
+                "status_category": "failed",
+                "failure_category": categorize_template_failure(error),
+            },
+        )
+
+
+def _mark_failed_best_effort(job_id: str, template_name: str) -> None:
+    """Reconcile the process-local status without masking the original failure."""
+    try:
+        job_status_registry.mark_failed(job_id, template_name)
+    except Exception:
+        pass

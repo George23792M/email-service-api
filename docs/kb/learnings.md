@@ -4,6 +4,55 @@
 - [KB] Keep secrets and `.env` values out of KB entries; record variable names only.
 - [KB] Empty source files and missing tests are distinct gaps, not evidence of implementation.
 
+## 2026-12-18 - Traceback/category logging refresh
+- Trigger: Refresh mode before the safe template failure category and traceback logging plan.
+- What worked:
+  - Absolute HEAD and git status confirmed HEAD `f73080c06bdced4433660f7e40c2883985acb3de` and identified in-progress source/test changes.
+  - Direct reads verified the process-local registry, strict 202/GET schemas, logger allowlist, inner and outer background logs, and the absence of `failure_category` and `logger.exception`.
+  - The isolated `.venv` Python ran 84 tests: 81 passed and 3 live opt-in tests skipped.
+  - Design Intelligence was invoked after source gathering and returned 0 candidate findings.
+- What went wrong / was missing:
+  - Earlier refresh entries described the prompt fix and background wrapper as pending even though working-tree changes implement prompt context and exception absorption.
+  - No dedicated traceback/category implementation or test module exists in the current working tree.
+  - The stale infrastructure entry described the working tree as source-unchanged.
+- Lesson (actionable rule for next time):
+  - Reconcile both HEAD and relevant modified source/tests, then update logging, background, polling, and testing claims together.
+  - Record traceback/category implementation as pending until mapper, allowlist, `logger.exception`, and dedicated tests are present.
+  - Keep HTTP/status non-disclosure and live-test gaps explicit; report test skips rather than live success.
+- KB files changed: index.md, architecture.md, components/app.md, database.md, engineering-problems.md, infrastructure.md, learnings.md
+- Confidence: high
+
+## 2026-12-18 - Prompt context and background exception refresh
+- Trigger: Refresh mode for the approved fix plan before implementation.
+- What worked:
+  - Direct reads verified the AI prompt constants and resource loader are present but unused, `_invoke_attempt` passes stage labels to `ainvoke`, and the service re-raises after marking failed status.
+  - Direct reads verified the process-local status registry and GET polling route, strict 202 response, allowlisted status snapshots, and fixed exception handlers.
+  - The isolated `.venv` Python ran 78 tests: 75 passed and 3 live opt-in tests skipped.
+  - Design Intelligence was invoked after source gathering and returned 0 candidate findings.
+- What went wrong / was missing:
+  - The observed repository HEAD was f73080c06bdced4433660f7e40c2883985acb3de, contrary to the pre-analysis HEAD stated by the caller. This mismatch needs reconciliation.
+  - Existing tests assert exceptions escape `execute_template_job`, and no test asserts complete prompt context reaches `ainvoke`.
+- Lesson (actionable rule for next time):
+  - Refresh absolute repository identity and report an actual/current-claimed HEAD mismatch as an incident rather than silently adopting either value.
+  - Verify both prompt import/formatting and background task exception absorption, not just workflow routing or provider retry behavior.
+- KB files changed: index.md, overview.md, architecture.md, components/app.md, engineering-problems.md, infrastructure.md, learnings.md
+- Confidence: high
+
+## 2026-12-18 - POST 202 refinement exhaustion diagnosis
+- Trigger: Running POST 202 logs reported eight OpenAI 200 responses followed by `RefinementExhaustedError` and `RuntimeError: Caught handled exception, but response already started.`
+- What worked:
+  - Absolute HEAD/status and direct reads established the workflow call count, route/BackgroundTasks boundary, service failure status transition, and exception mapping.
+  - Source evidence proved the prompt module constants are unused and agent invocation sends only stage labels.
+  - Design Intelligence was invoked and returned 0 candidate findings.
+- What went wrong / was missing:
+  - The prior KB described no status registry/GET route even though current source implements both.
+  - A live provider transcript was not available, so repeated FAIL behavior is diagnosed from the bounded control flow and source prompt omission, not from provider output bytes.
+- Lesson (actionable rule for next time):
+  - For background AI failures, separate HTTP exception mapping from background-task terminal handling: mark job failed, absorb/reconcile the task exception, and never attempt to replace an already-started 202.
+  - For prompt-quality failures, verify prompt constants are imported and that `ainvoke` receives formatted template, placeholder, generated, and critic context.
+- KB files changed: index.md, components/app.md, engineering-problems.md, learnings.md
+- Confidence: high
+
 ## 2026-12-17 - Planning context status-polling refresh
 - Trigger: Planning-context request for the approved template-generation status-polling plan at repository HEAD 42444f916fa95ec3ba09d06.
 - What worked:

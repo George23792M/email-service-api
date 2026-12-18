@@ -1,5 +1,6 @@
 """Template service retry, rollback, and activation transaction tests."""
 
+import logging
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -14,12 +15,16 @@ from app.core.exceptions import (
     AIProviderPermanentError,
     CommitConfirmedFailureError,
     PermanentConflictOrActivationError,
+    RefinementExhaustedError,
     TransactionRollbackError,
     UnknownCommitOutcomeError,
 )
 from app.schemas.template_generation import TemplateGenerateRequest
 from app.services.job_status_registry import job_status_registry
-from app.services.template_generation import TemplateGenerationService
+from app.services.template_generation import (
+    TemplateGenerationService,
+    execute_template_job,
+)
 
 
 def make_settings(**overrides: object) -> Settings:
@@ -73,6 +78,49 @@ def make_background_status_service(
         AsyncMock(return_value=generated),
     )
     return service, job_id
+
+
+def assert_failed_status(job_id: str) -> None:
+    """Assert only the strict process-local failed snapshot."""
+    assert job_status_registry.lookup(job_id) == {
+        "template_name": "SUBSCRIPTION_EMAIL",
+        "status": "failed",
+    }
+
+
+def assert_one_outer_traceback(
+    caplog: pytest.LogCaptureFixture,
+    sentinel: str,
+) -> None:
+    """Assert one server traceback record and no duplicate outer log."""
+    assert sentinel in caplog.text
+    outer = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "Template background job stopped after failure"
+    ]
+    assert len(outer) == 1
+    assert outer[0].exc_info is not None
+
+
+def assert_inner_and_outer_traceback_records(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Assert category-only inner and detailed single outer records."""
+    inner = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "Template job failed"
+    ]
+    outer = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "Template background job stopped after failure"
+    ]
+    assert len(inner) == 1
+    assert inner[0].exc_info is None
+    assert len(outer) == 1
+    assert outer[0].exc_info is not None
 
 
 async def assert_processing_during_persistence(
@@ -331,3 +379,89 @@ async def test_mapped_application_failure_sets_failed_status(
         "template_name": "SUBSCRIPTION_EMAIL",
         "status": "failed",
     }
+
+
+@pytest.mark.asyncio
+async def test_outer_background_wrapper_absorbs_refinement_exhaustion(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Refinement exhaustion becomes failed status and never escapes 202."""
+    job_id = str(uuid4())
+    job_status_registry.register_accepted(job_id, "SUBSCRIPTION_EMAIL")
+
+    async def fail_service_job(
+        service: TemplateGenerationService,
+        failed_job_id: str,
+        request: TemplateGenerateRequest,
+    ) -> None:
+        raise RefinementExhaustedError("critic secret")
+
+    monkeypatch.setattr(
+        TemplateGenerationService,
+        "execute_template_job",
+        fail_service_job,
+    )
+    await execute_template_job(job_id, make_request(), cast(Any, object()))
+    assert_failed_status(job_id)
+    assert_one_outer_traceback(caplog, "critic secret")
+
+
+@pytest.mark.asyncio
+async def test_outer_background_wrapper_absorbs_persistence_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Persistence failure sets failed status and never escapes the wrapper."""
+    job_id = str(uuid4())
+    job_status_registry.register_accepted(job_id, "SUBSCRIPTION_EMAIL")
+    monkeypatch.setattr(
+        TemplateGenerationService,
+        "_run_workflow",
+        AsyncMock(return_value={
+            "subject": "secret subject",
+            "body_html": "<p>secret body</p>",
+        }),
+    )
+    monkeypatch.setattr(
+        TemplateGenerationService,
+        "_persist_generated",
+        AsyncMock(side_effect=RuntimeError("database secret")),
+    )
+
+    await execute_template_job(job_id, make_request(), cast(Any, object()))
+
+    assert_failed_status(job_id)
+    assert "Traceback (most recent call last)" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "database secret" in caplog.text
+    assert_inner_and_outer_traceback_records(caplog)
+
+
+def test_inner_failure_log_is_category_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Inner service logging has fixed category and no traceback."""
+    service = TemplateGenerationService(
+        cast(Any, object()),
+        cast(Any, object()),
+        make_settings(),
+    )
+    with caplog.at_level(
+        logging.ERROR,
+        logger="app.services.template_generation",
+    ):
+        service._log_job_failed(
+            "fixed-job-id",
+            "SUBSCRIPTION_EMAIL",
+            RuntimeError("sentinel raw error"),
+        )
+    record = next(
+        item
+        for item in caplog.records
+        if item.getMessage() == "Template job failed"
+    )
+    assert record.exc_info is None
+    assert record.stack_info is None
+    assert cast(Any, record).failure_category == "unexpected_internal_error"
+    assert "Traceback" not in caplog.text

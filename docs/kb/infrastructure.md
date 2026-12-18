@@ -17,9 +17,9 @@
 The lockfile contains both psycopg and `psycopg-pool` dependency entries.
 
 ## Git
-- Repository HEAD: `42444f916fa95ec3ba09d06ff9cce3610563f11b`
-- Working tree has only KB modifications from this refresh; application source is unchanged.
+- Repository HEAD observed at refresh: `f73080c06bdced4433660f7e40c2883985acb3de`
+- Working tree also contains prior implementation and test changes for prompt context and background wrapper absorption; the approved traceback/category plan is draft and source unchanged by this refresh.
 - `.env` and other `.env.*` files are ignored except `.env.example`.
 
 Sources: pyproject.toml, uv.lock, requirements.txt, .gitignore, git HEAD
-Verified: 2026-12-17
+Verified: 2026-12-18

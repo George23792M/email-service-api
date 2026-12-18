@@ -12,8 +12,12 @@ from pydantic import SecretStr, ValidationError
 
 from app.ai.agents import (
     GeneratedTemplate,
+    _invoke_attempt,
     _invoke_structured,
     build_provider,
+    critique_template,
+    generate_template,
+    refine_template,
 )
 from app.ai.nodes.deterministic_validator import validate_template
 from app.ai.workflow import (
@@ -159,10 +163,32 @@ async def test_ai_retries_use_configured_attempt_limit() -> None:
         cast(Any, provider),
         GeneratedTemplate,
         "generation",
+        "complete generation prompt",
         config,
     )
     assert result.subject == "S"
     assert model.ainvoke.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_invoke_attempt_passes_complete_prompt_to_ainvoke() -> None:
+    """One provider attempt sends the complete prompt, not a stage label."""
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value=GeneratedTemplate(
+        subject="S",
+        body_html="<p>{{customer_name}}</p>",
+        placeholders=["customer_name"],
+    )))
+    provider = SimpleNamespace(with_structured_output=lambda output_type: model)
+
+    result = await _invoke_attempt(
+        cast(Any, provider),
+        GeneratedTemplate,
+        "generation",
+        "complete generation prompt",
+    )
+
+    assert result.subject == "S"
+    model.ainvoke.assert_awaited_once_with("complete generation prompt")
 
 
 @pytest.mark.asyncio
@@ -178,9 +204,83 @@ async def test_permanent_ai_failure_is_not_retried() -> None:
             cast(Any, provider),
             GeneratedTemplate,
             "generation",
+            "complete generation prompt",
             config,
         )
     model.ainvoke.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_generator_prompt_contains_template_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Generator provider input includes name, placeholders, and resources."""
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value=GeneratedTemplate(
+        subject="Welcome", body_html="<p>{{customer_name}}</p>",
+        placeholders=["customer_name"],
+    )))
+    provider = SimpleNamespace(with_structured_output=lambda output_type: model)
+    monkeypatch.setattr("app.ai.agents.build_provider", lambda config: provider)
+    state = cast(dict[str, object], {
+        "template_name": "SUBSCRIPTION_EMAIL",
+        "placeholders": ["customer_name"],
+    })
+    await generate_template(state, make_settings())
+    prompt = model.ainvoke.await_args.args[0]
+    assert "SUBSCRIPTION_EMAIL" in prompt
+    assert "customer_name" in prompt
+    assert "Brand guidelines:" in prompt
+    assert "Subscription Email Requirements" in prompt
+    assert "Product Information" in prompt
+
+
+@pytest.mark.asyncio
+async def test_critic_prompt_contains_generated_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Critic provider input includes subject, body, and placeholder metadata."""
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value={
+        "status": "PASS", "feedback": "Looks correct",
+    }))
+    provider = SimpleNamespace(with_structured_output=lambda output_type: model)
+    monkeypatch.setattr("app.ai.agents.build_provider", lambda config: provider)
+    state = cast(dict[str, object], {
+        "template_name": "SUBSCRIPTION_EMAIL",
+        "placeholders": ["customer_name"],
+        "generated_placeholders": ["customer_name"],
+        "subject": "Welcome",
+        "body_html": "<p>{{customer_name}}</p>",
+    })
+    await critique_template(state, make_settings())
+    prompt = model.ainvoke.await_args.args[0]
+    assert "Welcome" in prompt
+    assert "<p>{{customer_name}}</p>" in prompt
+    assert "Generated placeholder metadata: customer_name" in prompt
+
+
+@pytest.mark.asyncio
+async def test_refiner_prompt_contains_feedback_and_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refiner provider input includes current content and critic feedback."""
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value=GeneratedTemplate(
+        subject="Welcome again", body_html="<p>{{customer_name}}</p>",
+        placeholders=["customer_name"],
+    )))
+    provider = SimpleNamespace(with_structured_output=lambda output_type: model)
+    monkeypatch.setattr("app.ai.agents.build_provider", lambda config: provider)
+    state = cast(dict[str, object], {
+        "template_name": "SUBSCRIPTION_EMAIL",
+        "placeholders": ["customer_name"],
+        "subject": "Welcome",
+        "body_html": "<p>Hi</p>",
+        "critic_feedback": "Include the customer name",
+    })
+    await refine_template(state, make_settings())
+    prompt = model.ainvoke.await_args.args[0]
+    assert "Welcome" in prompt
+    assert "<p>Hi</p>" in prompt
+    assert "Include the customer name" in prompt
 
 
 @pytest.mark.asyncio

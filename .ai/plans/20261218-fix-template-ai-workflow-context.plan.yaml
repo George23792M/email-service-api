@@ -1,0 +1,121 @@
+plan:
+  id: 20261218-fix-template-ai-workflow-context
+  title: Fix template workflow prompt context and background exception handling
+  goal: Give every AI agent complete state and instructions, then prevent background-task failures from re-entering FastAPI after an HTTP 202 response.
+  created: 2026-12-18
+  status: tested
+  context:
+    language: python
+    frameworks: [fastapi, langgraph, langchain, openai]
+    standards: [python, fastapi]
+    build_command: uv sync
+    test_command: uv run pytest
+  assumptions:
+    - A 200 HTTP response from OpenAI confirms provider access, not workflow or deterministic validation success.
+    - MAX_REFINEMENT_COUNT=3 is a bounded limit and is not the root cause of the missing context.
+  risks:
+    - Incorrect prompt formatting may omit placeholders or include unapproved content.
+    - Re-raising workflow exceptions after the 202 response will repeat the ASGI response-already-started error.
+  unresolved_blockers: []
+  approval_gate: Implement prompt context and background exception handling only; do not add migrations, queues, workers, vector/RAG, or durable storage.
+  tasks:
+    - id: T1
+      title: Send real state and resources to provider calls
+      description: Update app/ai/agents.py and app/ai/prompts/template_generation.py so generation, critique, and refinement receive complete prompts with template name, placeholders, generated content, critic feedback, brand guidelines, email requirements, and product information.
+      depends_on: []
+      status: tested
+      test_scenarios:
+        - Complete generator prompt includes template name, exact placeholders, brand guidelines, requirements, and product information.
+        - Complete critic prompt includes generated subject, body HTML, placeholder metadata, and template context.
+        - Complete refiner prompt includes current subject, body HTML, placeholders, and critic feedback.
+        - _invoke_attempt passes the complete prompt as the sole ainvoke input.
+        - Existing transient AI retries and permanent failures retain their attempt behavior.
+      files:
+        - path: app/ai/agents.py
+          action: edit
+          purpose: Format and pass complete prompts to provider calls.
+          symbols: [generate_template, critique_template, refine_template, _invoke_attempt, _invoke_structured]
+        - path: app/ai/prompts/template_generation.py
+          action: edit
+          purpose: Define complete generation, critique, and refinement instructions.
+          symbols: [GENERATOR_PROMPT, CRITIC_PROMPT, REFINER_PROMPT]
+      acceptance_criteria:
+        - Generator receives template name, exact placeholders, brand guidelines, requirements, and product information.
+        - Critic receives template name, requested placeholders, subject, body HTML, and generated placeholder metadata.
+        - Refiner receives current subject, body HTML, placeholders, and critic feedback.
+        - _invoke_attempt passes the complete prompt to model.ainvoke rather than a stage label.
+        - AI retry, permanent-failure, and validation-failure behavior remains unchanged.
+
+    - id: T2
+      title: Stop background exceptions at the task boundary
+      description: Update the outer execute_template_job wrapper in app/services/template_generation.py to catch workflow, validation, and persistence exceptions after the service has marked the job failed, log allowlisted fields only, and return instead of re-raising.
+      depends_on: [T1]
+      status: tested
+      test_scenarios:
+        - POST remains HTTP 202 with only job_id, template_name, and status fields.
+        - Workflow and persistence failures mark the job failed and remain non-leaking.
+        - RefinementExhaustedError and unexpected exceptions do not escape the outer background wrapper.
+        - Existing DB commit confirmed-failure retries and unknown-outcome no-retry behavior remain intact.
+      files:
+        - path: app/services/template_generation.py
+          action: edit
+          purpose: Prevent BackgroundTasks exceptions after FastAPI has sent HTTP 202.
+          symbols: [execute_template_job, TemplateGenerationService.execute_template_job]
+      acceptance_criteria:
+        - POST remains HTTP 202 and returns the existing job_id, template_name, and status fields.
+        - Workflow or persistence failure marks status failed before the background task returns.
+        - RefinementExhaustedError and other job exceptions do not escape the background wrapper.
+        - Provider text, subject, body, SQL, credentials, and raw exception details are not logged or returned.
+
+    - id: T3
+      title: Add prompt and background regression tests
+      description: Update workflow and service tests to verify prompt propagation, failed status registration, and exception absorption at the background boundary.
+      depends_on: [T1, T2]
+      status: tested
+      test_scenarios:
+        - Generator, critic, and refiner provider calls assert complete prompt context.
+        - Inner execute methods mark failed and outer wrappers absorb workflow and persistence exceptions.
+        - Targeted and full suites run with the project virtual environment and live credentials remain opt-in.
+      files:
+        - path: tests/test_template_workflow.py
+          action: edit
+          purpose: Verify generator, critic, and refiner receive complete prompts.
+        - path: tests/test_template_service.py
+          action: edit
+          purpose: Verify failed status and non-escaping background exceptions.
+      acceptance_criteria:
+        - Mock provider calls assert complete template context reaches ainvoke.
+        - Refinement exhaustion marks the job failed and is absorbed by the background wrapper.
+        - AI retry counts and permanent-failure behavior remain covered.
+
+    - id: T4
+      title: Document and verify the fix
+      description: Document that HTTP 200 provider responses are connectivity success only and that background failures remain in job status polling rather than ASGI response handling.
+      depends_on: [T3]
+      status: tested
+      test_scenarios:
+        - README describes 202 acceptance and polling semantics.
+        - Required uv sync, ruff, mypy, and pytest verification completes.
+      files:
+        - path: README.md
+          action: edit
+          purpose: Clarify POST 202 and GET status behavior.
+      acceptance_criteria:
+        - README states POST is acceptance only and GET is the status mechanism.
+        - README states background failures become failed status without post-response ASGI exceptions.
+        - Verification runs uv sync, ruff, mypy, and pytest.
+
+solution:
+  agent_changes:
+    _invoke_attempt: 'Add a prompt argument and pass prompt to model.ainvoke(prompt).'
+    generate_template: 'Format GENERATOR_PROMPT with template name, placeholders, and loaded resources.'
+    critique_template: 'Pass current subject, body HTML, placeholders, and allowed placeholders to CRITIC_PROMPT.'
+    refine_template: 'Pass current content and critic feedback to REFINER_PROMPT.'
+  background_behavior:
+    successful_job: 'Mark completed only after persistence succeeds.'
+    failed_job: 'Mark failed, log allowlisted fields, and return without re-raising.'
+  verification:
+    - uv sync
+    - uv run ruff check .
+    - uv run mypy app tests
+    - uv run pytest

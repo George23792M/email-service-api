@@ -37,9 +37,9 @@ The names correspond to `.env.example` variables. Values are not recorded in the
 - Live metadata for `email_templates` has not been verified.
 - `TemplateRepository` executes parameterized SQL and never commits or rolls back.
 - `TemplateGenerationService` owns pool connection contexts, commit, explicit rollback, and confirmed-commit retry.
-- The POST job stores no status or generated subject/body in a job-status structure.
-- The persisted `email_templates` row contains generated template data, but no repository method or GET route maps `job_id` to that result.
+- The POST job uses a bounded process-local registry for accepted/processing/completed/failed snapshots.
+- Completed snapshots retain subject/body only after successful persistence; failed snapshots retain template name/status only.
 - `psycopg-pool` is declared; previous KB claim that it was missing was stale.
 
 Sources: app/core/config.py, app/main.py, app/database/pool.py, app/api/v1/endpoints/health.py, .env.example, pyproject.toml, uv.lock
-Verified: 2026-12-17
+Verified: 2026-12-18

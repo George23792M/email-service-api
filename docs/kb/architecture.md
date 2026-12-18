@@ -22,7 +22,7 @@ flowchart TD
 - `app/main.py` includes `health_router` and `templates_router`.
 - `app/api/v1/endpoints/health.py:health_check` implements `GET /health`.
 - `app/api/v1/endpoints/templates.py:generate_template` implements `POST /api/v1/templates/generate` with HTTP 202 and process-local `BackgroundTasks`.
-- No template job-status GET route or status lookup component exists in source.
+- `app/api/v1/endpoints/templates.py:get_template_generation_status` implements process-local `GET /api/v1/templates/generate/{job_id}` status lookup.
 
 ## Package roles
 - `app/api/v1/endpoints`: HTTP endpoints; health and template POST endpoints are implemented.
@@ -32,6 +32,7 @@ flowchart TD
 - `app/services`: template generation service owns workflow execution and database transactions.
 - `app/schemas`: strict Pydantic request and POST 202 response models are implemented.
 - `app/ai`: LangGraph workflow, agents, validator, prompts, and state are implemented.
+- `app/core/logging`: centralized logging configuration and allowlisted fields are implemented; `failure_category` is not present yet.
 
-Sources: app/main.py, app/database/pool.py, app/core/config.py, app/api/v1/endpoints/health.py, app/api/, app/ai/, app/services/, app/repositories/, app/schemas/
-Verified: 2026-12-17
+Sources: app/main.py, app/database/pool.py, app/core/config.py, app/core/logging.py, app/api/v1/endpoints/health.py, app/api/v1/endpoints/templates.py, app/ai/, app/services/, app/repositories/, app/schemas/
+Verified: 2026-12-18
